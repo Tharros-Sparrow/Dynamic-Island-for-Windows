@@ -1,0 +1,60 @@
+#pragma once
+
+#include "island_view.h"
+
+constexpr UINT islandCommandMessage = WM_APP + 4;
+
+enum class IslandCommand : WORD {
+    Close, Restore, Pin, AutoMinimize, ShowMixer, Quit, Menu, Activate, Deactivate, TabChanged, Color, Opacity, Size, WindowMode, Language, Volume
+};
+
+class IslandPanel {
+public:
+    static bool registerClass(HINSTANCE instance, HICON icon);
+    bool create(HINSTANCE instance, HWND controller, HMONITOR monitor, const MONITORINFO& info);
+    ~IslandPanel();
+
+    HWND handle() const { return window_; }
+    const WindowEntry* entry(int index) const { return view_.entry(index); }
+    bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
+    bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }
+    bool draggingSlider() const { return drag_.kind != IslandHit::None; }
+    bool canRevealOnHover() const { return !fullScreen_; }
+    bool inRevealZone(POINT point) const;
+    bool containsPointer(POINT point) const;
+    std::wstring_view volumeTarget() const { return volumeTarget_; }
+    void setMonitorInfo(HMONITOR monitor, const MONITORINFO& info);
+    void update(MonitorWindows windows, bool animate, const IslandSettings& settings);
+    void setSettings(const IslandSettings& settings);
+    void setLevels(const std::vector<AudioLevel>& levels);
+    void setExpanded(bool expanded);
+    void showSettings(bool open);
+
+private:
+    static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    LRESULT handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    void render();
+    void command(IslandCommand action, int value = 0) const;
+    void changeTab(IslandTab tab);
+    void beginSliderDrag(IslandHit hit, POINT point);
+    void moveSlider(POINT point);
+    void endSliderDrag();
+    void showTooltip(std::wstring_view label, POINT position);
+    void hideTooltip();
+
+    HWND window_{};
+    HWND controller_{};
+    HWND tooltip_{};
+    std::wstring tooltipText_;
+    std::wstring volumeTarget_;
+    IslandHit drag_;
+    int dragValue_{-1};
+    RECT workArea_{};
+    RECT monitorArea_{};
+    bool layoutChanged_{true};
+    bool fullScreen_{};
+    bool mouseTracking_{};
+    bool animating_{};
+    bool animate_{true};
+    IslandView view_;
+};

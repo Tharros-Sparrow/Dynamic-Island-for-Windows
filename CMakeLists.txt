@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.20)
+project(Dynamic-Island-for-Windows LANGUAGES CXX)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "Dynamic-Island-for-Windows requires Windows.")
+endif()
+
+enable_language(RC)
+
+add_executable(${PROJECT_NAME} WIN32
+    src/main.cpp
+    src/audio_mixer.cpp
+    src/island_panel.cpp
+    src/island_view.cpp
+    src/settings.cpp
+    src/window_manager.cpp
+    src/app.rc
+)
+target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00
+)
+target_link_libraries(${PROJECT_NAME} PRIVATE user32 gdi32 gdiplus dwmapi shell32 ole32 uuid comctl32 comdlg32)
+
+if(MSVC)
+    target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8>)
+    target_link_options(${PROJECT_NAME} PRIVATE /MANIFEST:NO)
+else()
+    target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic>)
+    if(MINGW)
+        target_link_options(${PROJECT_NAME} PRIVATE -municode -static-libgcc -static-libstdc++)
+        get_filename_component(mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        if(EXISTS "${mingw_bin}/libwinpthread-1.dll")
+            add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${mingw_bin}/libwinpthread-1.dll" "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+                VERBATIM
+            )
+        endif()
+    endif()
+endif()

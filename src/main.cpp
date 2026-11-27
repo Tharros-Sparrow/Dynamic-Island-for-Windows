@@ -1,0 +1,690 @@
+#include "island_panel.h"
+
+#include <objbase.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <array>
+#include <memory>
+
+namespace {
+
+constexpr wchar_t controllerClass[] = L"AppHelper.Controller";
+constexpr wchar_t instanceMutex[] = L"Local\\AppHelper.WindowIsland";
+constexpr UINT updateMessage = WM_APP + 1;
+constexpr UINT trayMessage = WM_APP + 2;
+constexpr UINT openMessage = WM_APP + 3;
+constexpr UINT_PTR refreshTimer = 1;
+constexpr UINT_PTR pointerTimer = 2;
+constexpr ULONGLONG revealDelay = 170;
+constexpr ULONGLONG dismissDelay = 290;
+constexpr int hotkeyId = 1;
+
+HWND focusEventSink{};
+
+void CALLBACK onForeground(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+    PostMessageW(focusEventSink, updateMessage, 0, 0);
+}
+
+using DisplayInfo = std::unordered_map<HMONITOR, MONITORINFO>;
+
+BOOL CALLBACK readDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+    auto& displays = *reinterpret_cast<DisplayInfo*>(data);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(monitor, &info)) {
+        displays.emplace(monitor, info);
+    }
+    return TRUE;
+}
+
+POINT cursorPosition() {
+    POINT point{};
+    GetCursorPos(&point);
+    return point;
+}
+
+void returnFocus(WindowId window) {
+    if (window && identifyWindow(window.handle) == window && IsWindowVisible(window.handle) &&
+        !IsIconic(applicationWindow(window.handle))) {
+        SetForegroundWindow(window.handle);
+    }
+}
+
+UINT_PTR CALLBACK colorDialogHook(HWND dialog, UINT message, WPARAM, LPARAM data) {
+    if (message == WM_INITDIALOG) {
+        const auto* request = reinterpret_cast<const CHOOSECOLORW*>(data);
+        SetWindowTextW(dialog, reinterpret_cast<const wchar_t*>(request->lCustData));
+    }
+    return 0;
+}
+
+class App {
+public:
+    ~App();
+    bool start(HINSTANCE instance);
+
+private:
+    struct Screen {
+        std::unique_ptr<IslandPanel> panel;
+        WindowId visibleWindow;
+    };
+
+    static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    LRESULT handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    void syncDisplays();
+    void refresh();
+    void trackPointer();
+    IslandPanel* panelAt(POINT point) const;
+    void openPanel(IslandPanel& panel, bool fromHover = false);
+    void closePanel(bool restoreFocus);
+    void togglePanel(IslandPanel& panel);
+    void restoreWindow(const IslandPanel& panel, int index);
+    void refreshMixer(bool force = false);
+    void changeSettings(const IslandSettings& settings);
+    void chooseColor(HWND owner);
+    void handleCommand(HWND source, IslandCommand action, int index);
+    void addTrayIcon();
+    void showMenu(POINT point, IslandPanel& panel);
+    void shutdown();
+
+    HINSTANCE instance_{};
+    HWND host_{};
+    HICON icon_{};
+    HWND foreground_{};
+    HWND foregroundBeforePanel_{};
+    HWND hoverCandidate_{};
+    HWND suppressedHover_{};
+    WindowId lastAppFocus_;
+    WindowId returning_;
+    ULONGLONG stableAfter_{};
+    ULONGLONG returningUntil_{};
+    ULONGLONG nextAudioRefresh_{};
+    ULONGLONG saveSettingsAt_{};
+    ULONGLONG hoverSince_{};
+    ULONGLONG outsideSince_{};
+    HWINEVENTHOOK focusHook_{};
+    UINT taskbarCreated_{};
+    bool trayAdded_{};
+    bool trayVersion4_{};
+    bool panelHadFocus_{};
+    bool openedOnHover_{};
+    bool choosingColor_{};
+    bool menuOpen_{};
+    bool animate_{true};
+    bool stopped_{};
+    std::unordered_map<HMONITOR, Screen> screens_;
+    IslandPanel* open_{};
+    WindowManager windows_;
+    IslandSettings settings_{IslandSettings::load()};
+    AudioMixer mixer_;
+};
+
+App::~App() {
+    if (host_) {
+        DestroyWindow(host_);
+    }
+}
+
+bool App::start(HINSTANCE instance) {
+    instance_ = instance;
+    icon_ = LoadIconW(nullptr, IDI_APPLICATION);
+    WNDCLASSW type{};
+    type.lpfnWndProc = windowProcedure;
+    type.hInstance = instance;
+    type.lpszClassName = controllerClass;
+    if (!RegisterClassW(&type) || !IslandPanel::registerClass(instance, icon_)) {
+        return false;
+    }
+
+    // A hidden top-level window receives taskbar and display broadcasts.
+    host_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, controllerClass, nullptr,
+                            WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, this);
+    if (!host_ || !SetTimer(host_, refreshTimer, 300, nullptr) || !SetTimer(host_, pointerTimer, 40, nullptr)) {
+        return false;
+    }
+    syncDisplays();
+    if (screens_.empty()) {
+        return false;
+    }
+
+    taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
+    addTrayIcon();
+    RegisterHotKey(host_, hotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE);
+    focusEventSink = host_;
+    focusHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
+                                onForeground, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    refresh();
+    return true;
+}
+
+void App::syncDisplays() {
+    DisplayInfo displays;
+    if (!EnumDisplayMonitors(nullptr, nullptr, readDisplay, reinterpret_cast<LPARAM>(&displays)) || displays.empty()) {
+        return;
+    }
+
+    for (const auto& [monitor, info] : displays) {
+        const auto screen = screens_.find(monitor);
+        if (screen != screens_.end()) {
+            screen->second.panel->setMonitorInfo(monitor, info);
+        } else {
+            auto panel = std::make_unique<IslandPanel>();
+            if (panel->create(instance_, host_, monitor, info)) {
+                screens_.try_emplace(monitor, Screen{std::move(panel), {}});
+            }
+        }
+    }
+
+    for (auto screen = screens_.begin(); screen != screens_.end();) {
+        if (displays.contains(screen->first)) {
+            ++screen;
+        } else {
+            if (open_ == screen->second.panel.get()) {
+                closePanel(true);
+            }
+            screen = screens_.erase(screen);
+        }
+    }
+
+    BOOL animation = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animation, 0)) {
+        animate_ = animation != FALSE;
+    }
+}
+
+void App::refresh() {
+    if (stopped_) {
+        return;
+    }
+
+    const auto now = GetTickCount64();
+    if (saveSettingsAt_ && now >= saveSettingsAt_) {
+        settings_.save();
+        saveSettingsAt_ = 0;
+    }
+    const HWND foreground = GetForegroundWindow();
+    if (foreground != foreground_) {
+        foreground_ = foreground;
+        stableAfter_ = now + 160;
+    }
+    if (open_ && !choosingColor_ && !menuOpen_ && foreground && foreground != open_->handle() &&
+        (panelHadFocus_ || foreground != foregroundBeforePanel_)) {
+        closePanel(false);
+    }
+
+    const HWND active = applicationWindow(foreground);
+    if (isApplicationWindow(active) && !IsIconic(active)) {
+        lastAppFocus_ = identifyWindow(foreground);
+        const auto screen = screens_.find(MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST));
+        if (screen != screens_.end()) {
+            screen->second.visibleWindow = identifyWindow(active);
+        }
+    }
+
+    if (returning_ && ((active == returning_.handle && !IsIconic(active)) || now >= returningUntil_)) {
+        returning_ = {};
+    }
+    WindowsByMonitor snapshot;
+    for (const auto& [monitor, screen] : screens_) {
+        snapshot.try_emplace(monitor, MonitorWindows{screen.visibleWindow, {}, {}});
+    }
+    const bool collect = settings_.autoMinimize && !open_ && !choosingColor_ && !menuOpen_ && !returning_ && now >= stableAfter_;
+    windows_.refresh(foreground, snapshot, collect, returning_);
+    for (auto& [monitor, display] : snapshot) {
+        auto& screen = screens_.at(monitor);
+        screen.visibleWindow = display.visibleWindow;
+        screen.panel->update(std::move(display), animate_, settings_);
+    }
+    refreshMixer();
+}
+
+void App::trackPointer() {
+    if (stopped_ || choosingColor_ || menuOpen_ || (open_ && open_->draggingSlider())) {
+        outsideSince_ = 0;
+        return;
+    }
+
+    POINT pointer{};
+    if (!GetCursorPos(&pointer)) {
+        return;
+    }
+    auto* panel = panelAt(pointer);
+    const HWND candidate = panel && panel->canRevealOnHover() && panel->inRevealZone(pointer) ? panel->handle() : nullptr;
+    const auto now = GetTickCount64();
+    if (candidate != suppressedHover_) {
+        suppressedHover_ = nullptr;
+    }
+    const bool mousePressed = candidate && (GetAsyncKeyState(VK_LBUTTON) < 0 || GetAsyncKeyState(VK_RBUTTON) < 0 ||
+                                             GetAsyncKeyState(VK_MBUTTON) < 0);
+    if (candidate != hoverCandidate_ || mousePressed) {
+        hoverCandidate_ = candidate;
+        hoverSince_ = now;
+    }
+
+    if (open_ && openedOnHover_) {
+        if (!open_->canRevealOnHover()) {
+            closePanel(true);
+        } else if (open_->containsPointer(pointer)) {
+            outsideSince_ = 0;
+        } else if (!outsideSince_) {
+            outsideSince_ = now;
+        } else if (now - outsideSince_ >= dismissDelay) {
+            closePanel(true);
+        }
+    }
+    if (candidate && candidate != suppressedHover_ && panel != open_ && now - hoverSince_ >= revealDelay) {
+        openPanel(*panel, true);
+    }
+}
+
+IslandPanel* App::panelAt(POINT point) const {
+    const auto panel = screens_.find(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST));
+    return panel != screens_.end() ? panel->second.panel.get() : nullptr;
+}
+
+void App::openPanel(IslandPanel& panel, bool fromHover) {
+    if (open_ == &panel || choosingColor_) {
+        return;
+    }
+    closePanel(fromHover);
+    const HWND foreground = GetForegroundWindow();
+    if (isApplicationWindow(applicationWindow(foreground))) {
+        lastAppFocus_ = identifyWindow(foreground);
+    }
+    foregroundBeforePanel_ = foreground;
+    panelHadFocus_ = foreground == panel.handle();
+    openedOnHover_ = fromHover;
+    open_ = &panel;
+    panel.setExpanded(true);
+    if (!fromHover) {
+        SetForegroundWindow(panel.handle());
+    }
+}
+
+void App::closePanel(bool restoreFocus) {
+    if (!open_) {
+        return;
+    }
+    auto* panel = open_;
+    open_ = nullptr;
+    if (panel->inRevealZone(cursorPosition())) {
+        suppressedHover_ = panel->handle();
+    }
+    foregroundBeforePanel_ = nullptr;
+    panelHadFocus_ = false;
+    openedOnHover_ = false;
+    outsideSince_ = 0;
+    if (restoreFocus && GetForegroundWindow() == panel->handle()) {
+        returnFocus(lastAppFocus_);
+    }
+    panel->setExpanded(false);
+}
+
+void App::togglePanel(IslandPanel& panel) {
+    if (open_ == &panel) {
+        closePanel(true);
+    } else {
+        openPanel(panel);
+    }
+}
+
+void App::restoreWindow(const IslandPanel& panel, int index) {
+    const auto* entry = panel.entry(index);
+    if (!entry) {
+        return;
+    }
+    const WindowId target = entry->id;
+    if (windows_.activate(target)) {
+        returning_ = target;
+        returningUntil_ = GetTickCount64() + 1000;
+        closePanel(false);
+    }
+    refresh();
+}
+
+void App::refreshMixer(bool force) {
+    if (!open_ || !open_->mixerOpen() || open_->adjustingVolume()) {
+        return;
+    }
+    const auto now = GetTickCount64();
+    if (force || now >= nextAudioRefresh_) {
+        mixer_.refresh(settings_.language);
+        open_->setLevels(mixer_.levels());
+        nextAudioRefresh_ = now + 450;
+    }
+}
+
+void App::changeSettings(const IslandSettings& settings) {
+    if (settings_ != settings) {
+        const bool policyChanged = settings_.autoMinimize != settings.autoMinimize;
+        settings_ = settings;
+        saveSettingsAt_ = GetTickCount64() + 450;
+        for (auto& [monitor, screen] : screens_) {
+            screen.panel->setSettings(settings_);
+        }
+        if (policyChanged) {
+            refresh();
+        }
+    }
+}
+
+void App::chooseColor(HWND owner) {
+    static std::array<COLORREF, 16> customColors{defaultIslandColor, RGB(22, 52, 53), RGB(48, 36, 75), RGB(229, 235, 244)};
+    CHOOSECOLORW request{};
+    request.lStructSize = sizeof(request);
+    request.hwndOwner = owner;
+    request.rgbResult = settings_.color;
+    request.lpCustColors = customColors.data();
+    request.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ENABLEHOOK;
+    request.lCustData = reinterpret_cast<LPARAM>(interfaceText(settings_.language).color);
+    request.lpfnHook = colorDialogHook;
+    choosingColor_ = true;
+    const BOOL chosen = ChooseColorW(&request);
+    choosingColor_ = false;
+    if (chosen && !stopped_) {
+        auto settings = settings_;
+        settings.color = request.rgbResult;
+        changeSettings(settings);
+    }
+}
+
+void App::handleCommand(HWND source, IslandCommand action, int index) {
+    if (stopped_) {
+        return;
+    }
+    const auto from = std::ranges::find_if(screens_, [source](const auto& entry) {
+        return entry.second.panel->handle() == source;
+    });
+    if (from == screens_.end()) {
+        return;
+    }
+    auto& panel = *from->second.panel;
+    switch (action) {
+    case IslandCommand::Close: closePanel(true); break;
+    case IslandCommand::Restore: restoreWindow(panel, index); break;
+    case IslandCommand::Pin:
+        if (const auto* entry = panel.entry(index)) {
+            windows_.togglePin(entry->id);
+            refresh();
+        }
+        break;
+    case IslandCommand::Quit: PostMessageW(host_, WM_CLOSE, 0, 0); break;
+    case IslandCommand::Menu: showMenu(cursorPosition(), panel); break;
+    case IslandCommand::Activate:
+        if (open_ == &panel) {
+            panelHadFocus_ = true;
+        }
+        break;
+    case IslandCommand::Deactivate:
+        PostMessageW(host_, updateMessage, 0, 0);
+        break;
+    case IslandCommand::TabChanged:
+        refreshMixer(true);
+        break;
+    case IslandCommand::Color:
+        if (open_ == &panel && !choosingColor_) {
+            chooseColor(source);
+        }
+        break;
+    case IslandCommand::Opacity:
+    case IslandCommand::Size:
+    case IslandCommand::WindowMode:
+    case IslandCommand::AutoMinimize:
+    case IslandCommand::ShowMixer:
+    case IslandCommand::Language: {
+        auto settings = settings_;
+        switch (action) {
+        case IslandCommand::Opacity:
+            settings.opacity = minimumOpacity + (std::clamp(index, 0, 100) * (100 - minimumOpacity) + 50) / 100;
+            break;
+        case IslandCommand::Size:
+            settings.size = static_cast<IslandSize>(std::clamp(index, 0, 2));
+            break;
+        case IslandCommand::WindowMode:
+            settings.windowMode = index == 1 ? IslandWindowMode::Icons : IslandWindowMode::List;
+            break;
+        case IslandCommand::AutoMinimize:
+            settings.autoMinimize = !settings.autoMinimize;
+            break;
+        case IslandCommand::ShowMixer:
+            settings.showMixer = !settings.showMixer;
+            break;
+        case IslandCommand::Language:
+            settings.language = index == 1 ? Language::English : Language::Russian;
+            break;
+        default:
+            break;
+        }
+        changeSettings(settings);
+        break;
+    }
+    case IslandCommand::Volume:
+        if (open_ == &panel && panel.mixerOpen() && panel.adjustingVolume() && mixer_.setVolume(panel.volumeTarget(), index)) {
+            panel.setLevels(mixer_.levels());
+        }
+        break;
+    }
+}
+
+void App::addTrayIcon() {
+    NOTIFYICONDATAW item{};
+    item.cbSize = sizeof(item);
+    item.hWnd = host_;
+    item.uID = 1;
+    item.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    item.uCallbackMessage = trayMessage;
+    item.hIcon = icon_;
+    lstrcpynW(item.szTip, productName, static_cast<int>(std::size(item.szTip)));
+    trayAdded_ = Shell_NotifyIconW(NIM_ADD, &item) != FALSE;
+    item.uVersion = NOTIFYICON_VERSION_4;
+    trayVersion4_ = trayAdded_ && Shell_NotifyIconW(NIM_SETVERSION, &item);
+}
+
+void App::showMenu(POINT point, IslandPanel& panel) {
+    if (menuOpen_ || choosingColor_) {
+        return;
+    }
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        return;
+    }
+    const auto& labels = interfaceText(settings_.language);
+    AppendMenuW(menu, MF_STRING, 1, labels.openIsland);
+    AppendMenuW(menu, MF_STRING, 2, labels.settings);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, 3, labels.quit);
+
+    const bool temporaryPanel = open_ != &panel;
+    if (temporaryPanel) {
+        openPanel(panel);
+    }
+    const HWND owner = panel.handle();
+    menuOpen_ = true;
+    SetForegroundWindow(owner);
+    const UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                        point.x, point.y, 0, owner, nullptr);
+    DestroyMenu(menu);
+    menuOpen_ = false;
+    if (IsWindow(owner)) {
+        PostMessageW(owner, WM_NULL, 0, 0);
+    }
+    if (stopped_) {
+        return;
+    }
+    if (command == 3) {
+        PostMessageW(host_, WM_CLOSE, 0, 0);
+    } else if (command == 1 || command == 2) {
+        if (auto* target = panelAt(point)) {
+            openPanel(*target);
+            target->showSettings(command == 2);
+        }
+    } else if (temporaryPanel && open_ && open_->handle() == owner) {
+        closePanel(true);
+    }
+}
+
+void App::shutdown() {
+    stopped_ = true;
+    if (saveSettingsAt_) {
+        settings_.save();
+    }
+    focusEventSink = nullptr;
+    if (focusHook_) {
+        UnhookWinEvent(focusHook_);
+    }
+    KillTimer(host_, refreshTimer);
+    KillTimer(host_, pointerTimer);
+    UnregisterHotKey(host_, hotkeyId);
+    if (trayAdded_) {
+        NOTIFYICONDATAW item{};
+        item.cbSize = sizeof(item);
+        item.hWnd = host_;
+        item.uID = 1;
+        Shell_NotifyIconW(NIM_DELETE, &item);
+    }
+    windows_.restoreAll();
+    open_ = nullptr;
+    screens_.clear();
+}
+
+LRESULT CALLBACK App::windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        app = static_cast<App*>(create->lpCreateParams);
+        app->host_ = window;
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+    }
+    return app ? app->handleMessage(window, message, wParam, lParam) : DefWindowProcW(window, message, wParam, lParam);
+}
+
+LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == taskbarCreated_ && taskbarCreated_) {
+        addTrayIcon();
+        windows_.taskbarRecreated();
+        PostMessageW(host_, updateMessage, 0, 0);
+        return 0;
+    }
+    switch (message) {
+    case islandCommandMessage:
+        handleCommand(reinterpret_cast<HWND>(lParam), static_cast<IslandCommand>(LOWORD(wParam)), HIWORD(wParam));
+        return 0;
+    case trayMessage: {
+        const UINT event = LOWORD(lParam);
+        POINT point = trayVersion4_ ? POINT{GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)} : cursorPosition();
+        if (point.x == -1 && point.y == -1) {
+            point = cursorPosition();
+        }
+        if (auto* panel = panelAt(point)) {
+            if (event == NIN_SELECT || event == NIN_KEYSELECT || (!trayVersion4_ && event == WM_LBUTTONUP)) {
+                togglePanel(*panel);
+            } else if (event == WM_CONTEXTMENU || (!trayVersion4_ && event == WM_RBUTTONUP)) {
+                showMenu(point, *panel);
+            }
+        }
+        return 0;
+    }
+    case openMessage:
+        if (auto* panel = panelAt(cursorPosition())) {
+            openPanel(*panel);
+        }
+        return 0;
+    case WM_HOTKEY:
+        if (wParam == hotkeyId && !choosingColor_ && !menuOpen_) {
+            if (auto* panel = panelAt(cursorPosition())) {
+                togglePanel(*panel);
+            }
+        }
+        return 0;
+    case WM_DISPLAYCHANGE:
+    case WM_DEVICECHANGE:
+    case WM_SETTINGCHANGE:
+        PostMessageW(host_, updateMessage, 1, 0);
+        return 0;
+    case WM_TIMER:
+        if (wParam == refreshTimer) {
+            refresh();
+        } else if (wParam == pointerTimer) {
+            trackPointer();
+        }
+        return 0;
+    case updateMessage:
+        if (wParam == 1) {
+            syncDisplays();
+        }
+        refresh();
+        return 0;
+    case WM_DESTROY:
+        shutdown();
+        PostQuitMessage(0);
+        return 0;
+    case WM_NCDESTROY:
+        host_ = nullptr;
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        break;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+int run(HINSTANCE instance) {
+    App app;
+    if (!app.start(instance)) {
+        MessageBoxW(nullptr, interfaceText(IslandSettings::load().language).createWindowError, productName, MB_OK | MB_ICONERROR);
+        return 1;
+    }
+
+    MSG message{};
+    BOOL status;
+    while ((status = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return status == 0 ? static_cast<int>(message.wParam) : 1;
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    const HANDLE singleInstance = CreateMutexW(nullptr, FALSE, instanceMutex);
+    const DWORD mutexError = GetLastError();
+    if (!singleInstance) {
+        MessageBoxW(nullptr, interfaceText(IslandSettings::load().language).launchError, productName, MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (mutexError == ERROR_ALREADY_EXISTS) {
+        HWND existing = FindWindowW(controllerClass, nullptr);
+        if (!existing) {
+            existing = FindWindowW(L"AppHelper.WindowIsland", nullptr);
+        }
+        if (existing) {
+            PostMessageW(existing, openMessage, 0, 0);
+        }
+        CloseHandle(singleInstance);
+        return 0;
+    }
+
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR gdiplus{};
+    if (Gdiplus::GdiplusStartup(&gdiplus, &input, nullptr) != Gdiplus::Ok) {
+        CloseHandle(singleInstance);
+        MessageBoxW(nullptr, interfaceText(IslandSettings::load().language).drawingError, productName, MB_OK | MB_ICONERROR);
+        return 1;
+    }
+
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
+    InitCommonControlsEx(&controls);
+    const int result = run(instance);
+    if (SUCCEEDED(com)) {
+        CoUninitialize();
+    }
+    Gdiplus::GdiplusShutdown(gdiplus);
+    CloseHandle(singleInstance);
+    return result;
+}
