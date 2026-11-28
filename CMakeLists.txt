@@ -23,6 +23,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME} PRIVATE user32 gdi32 gdiplus dwmapi shell32 ole32 uuid comctl32 comdlg32)
 
 if(MSVC)
+    set_property(TARGET ${PROJECT_NAME} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4;/utf-8>)
     target_link_options(${PROJECT_NAME} PRIVATE /MANIFEST:NO)
 else()
@@ -36,6 +37,14 @@ else()
                     "${mingw_bin}/libwinpthread-1.dll" "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
                 VERBATIM
             )
+            install(FILES "${mingw_bin}/libwinpthread-1.dll" DESTINATION .)
         endif()
     endif()
 endif()
+
+install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION .)
+
+set(CPACK_GENERATOR ZIP)
+set(CPACK_PACKAGE_FILE_NAME "${PROJECT_NAME}")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY OFF)
+include(CPack)

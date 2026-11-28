@@ -33,7 +33,6 @@ struct ITaskbarList;
 struct MonitorWindows {
     WindowId visibleWindow;
     std::vector<WindowEntry> minimized;
-    std::vector<WindowEntry> open;
 };
 
 using WindowsByMonitor = std::unordered_map<HMONITOR, MonitorWindows>;

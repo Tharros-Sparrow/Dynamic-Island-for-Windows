@@ -227,12 +227,15 @@ void App::refresh() {
         if (identifyWindow(returning_.handle) != returning_) {
             returning_ = {};
         } else if (active == returning_.handle && applicationActive) {
-            closePanel(false);
+            returning_ = {};
+            if (open_ && !open_->pinned()) {
+                closePanel(false);
+            }
         } else if (now >= returningUntil_) {
             returning_ = {};
         }
     }
-    if (open_ && !choosingColor_ && !menuOpen_ && foreground && foreground != open_->handle() &&
+    if (open_ && !open_->pinned() && !choosingColor_ && !menuOpen_ && foreground && foreground != open_->handle() &&
         (panelHadFocus_ || foreground != foregroundBeforePanel_) && (!returning_ || active != returning_.handle)) {
         closePanel(false);
     }
@@ -247,10 +250,11 @@ void App::refresh() {
 
     WindowsByMonitor snapshot;
     for (const auto& [monitor, screen] : screens_) {
-        snapshot.try_emplace(monitor, MonitorWindows{screen.visibleWindow, {}, {}});
+        snapshot.try_emplace(monitor, MonitorWindows{screen.visibleWindow, {}});
     }
-    const bool collect = settings_.autoMinimize && !waitForFocusAfterRecovery_ && !open_ && !choosingColor_ &&
-                         !menuOpen_ && !returning_ && now >= stableAfter_;
+    const bool collect = settings_.autoMinimize && !waitForFocusAfterRecovery_ &&
+                         (!open_ || (open_->pinned() && applicationActive)) && !choosingColor_ && !menuOpen_ &&
+                         !returning_ && now >= stableAfter_;
     windows_.refresh(foreground, snapshot, collect, returning_);
     for (auto& [monitor, display] : snapshot) {
         auto& screen = screens_.at(monitor);
@@ -263,6 +267,14 @@ void App::refresh() {
 void App::trackPointer() {
     if (stopped_ || choosingColor_ || menuOpen_ || (open_ && open_->draggingSlider())) {
         outsideSince_ = 0;
+        return;
+    }
+    if (open_ && (openedOnHover_ || open_->pinned()) && !open_->canRevealOnHover()) {
+        closePanel(true);
+    }
+    if (open_ && open_->pinned()) {
+        outsideSince_ = 0;
+        hoverCandidate_ = nullptr;
         return;
     }
 
@@ -284,9 +296,7 @@ void App::trackPointer() {
     }
 
     if (open_ && openedOnHover_) {
-        if (!open_->canRevealOnHover()) {
-            closePanel(true);
-        } else if (open_->containsPointer(pointer)) {
+        if (open_->containsPointer(pointer)) {
             outsideSince_ = 0;
         } else if (!outsideSince_) {
             outsideSince_ = now;
@@ -330,9 +340,7 @@ void App::closePanel(bool restoreFocus) {
     }
     auto* panel = open_;
     open_ = nullptr;
-    if (panel->inRevealZone(cursorPosition())) {
-        suppressedHover_ = panel->handle();
-    }
+    suppressedHover_ = panel->handle();
     foregroundBeforePanel_ = nullptr;
     panelHadFocus_ = false;
     openedOnHover_ = false;
@@ -428,7 +436,12 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
     }
     auto& panel = *from->second.panel;
     switch (action) {
-    case IslandCommand::Close: closePanel(true); break;
+    case IslandCommand::Open: openPanel(panel); break;
+    case IslandCommand::Close:
+        if (open_ == &panel) {
+            closePanel(true);
+        }
+        break;
     case IslandCommand::Restore: restoreWindow(panel, index); break;
     case IslandCommand::Pin:
         if (const auto* entry = panel.entry(index)) {
@@ -459,6 +472,7 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
     case IslandCommand::WindowMode:
     case IslandCommand::AutoMinimize:
     case IslandCommand::ShowMixer:
+    case IslandCommand::ShowCompact:
     case IslandCommand::Language: {
         auto settings = settings_;
         switch (action) {
@@ -476,6 +490,9 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             break;
         case IslandCommand::ShowMixer:
             settings.showMixer = !settings.showMixer;
+            break;
+        case IslandCommand::ShowCompact:
+            settings.showCompact = !settings.showCompact;
             break;
         case IslandCommand::Language:
             settings.language = index == 1 ? Language::English : Language::Russian;

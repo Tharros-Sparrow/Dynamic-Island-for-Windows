@@ -18,6 +18,7 @@ struct IslandSettings {
     IslandWindowMode windowMode{IslandWindowMode::List};
     bool autoMinimize{};
     bool showMixer{true};
+    bool showCompact{true};
     Language language{Language::Russian};
 
     bool operator==(const IslandSettings&) const = default;

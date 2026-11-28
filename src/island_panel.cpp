@@ -72,12 +72,19 @@ void IslandPanel::setMonitorInfo(HMONITOR monitor, const MONITORINFO& info) {
 }
 
 bool IslandPanel::inRevealZone(POINT point) const {
+    if (!PtInRect(&monitorArea_, point)) {
+        return false;
+    }
     const UINT dpi = std::max(96u, GetDpiForWindow(window_));
     const int center = centerX(workArea_);
     const int halfWidth = MulDiv(100, dpi, 96);
     const int depth = MulDiv(8, dpi, 96);
-    return PtInRect(&monitorArea_, point) && point.x >= center - halfWidth && point.x < center + halfWidth &&
-           (point.y < monitorArea_.top + depth || (point.y >= workArea_.top && point.y < workArea_.top + depth));
+    if (point.x >= center - halfWidth && point.x < center + halfWidth &&
+        (point.y < monitorArea_.top + depth || (point.y >= workArea_.top && point.y < workArea_.top + depth))) {
+        return true;
+    }
+    return !view_.expanded() && IsWindowVisible(window_) && ScreenToClient(window_, &point) &&
+           view_.hitTest(point).kind == IslandHit::Expand;
 }
 
 bool IslandPanel::containsPointer(POINT point) const {
@@ -98,15 +105,17 @@ bool IslandPanel::containsPointer(POINT point) const {
 }
 
 void IslandPanel::update(MonitorWindows windows, bool animate, const IslandSettings& settings) {
-    const bool entriesChanged = view_.setEntries(std::move(windows.minimized), std::move(windows.open));
+    const bool countChanged = view_.minimizedCount() != windows.minimized.size();
+    const bool entriesChanged = view_.setEntries(std::move(windows.minimized));
     const bool settingsChanged = view_.setSettings(settings);
-    const bool stateChanged = animate_ != animate || settingsChanged;
+    const bool fullScreen = coversMonitor(windows.visibleWindow.handle, monitorArea_);
+    const bool stateChanged = animate_ != animate || fullScreen_ != fullScreen || settingsChanged;
     if (entriesChanged || settingsChanged) {
         hideTooltip();
     }
     animate_ = animate;
-    fullScreen_ = coversMonitor(windows.visibleWindow.handle, monitorArea_);
-    if (view_.expanded() && (entriesChanged || stateChanged || layoutChanged_)) {
+    fullScreen_ = fullScreen;
+    if (layoutChanged_ || stateChanged || (view_.expanded() ? entriesChanged : countChanged)) {
         render();
     }
 }
@@ -141,7 +150,8 @@ void IslandPanel::showSettings(bool open) {
 }
 
 void IslandPanel::render() {
-    if (!view_.expanded()) {
+    layoutChanged_ = false;
+    if (!view_.expanded() && (!view_.showCompact() || fullScreen_)) {
         if (animating_) {
             KillTimer(window_, animationTimer);
             animating_ = false;
@@ -149,10 +159,10 @@ void IslandPanel::render() {
         if (IsWindowVisible(window_)) {
             ShowWindow(window_, SW_HIDE);
         }
+        view_.resetAnimation();
         return;
     }
 
-    layoutChanged_ = false;
     const float scale = std::max(96u, GetDpiForWindow(window_)) / 96.0f;
     const bool moreFrames = view_.draw(window_, workArea_, scale, animate_);
     if (moreFrames && !animating_) {
@@ -272,7 +282,7 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         const auto hit = view_.hitTest(point);
         const bool changed = view_.setHover(hit);
         if (!mouseTracking_ || changed) {
-            const bool showTip = hit.kind == IslandHit::Gear || hit.kind == IslandHit::Pin ||
+            const bool showTip = hit.kind == IslandHit::Gear || hit.kind == IslandHit::PanelPin || hit.kind == IslandHit::Pin ||
                                  (view_.iconsOnly() && hit.kind == IslandHit::Window);
             const DWORD flags = TME_LEAVE | (showTip ? TME_HOVER : 0);
             TRACKMOUSEEVENT track{sizeof(track), flags, window, 450};
@@ -289,6 +299,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         const auto hit = view_.hitTest(point);
         if (hit.kind == IslandHit::Gear) {
             showTooltip(view_.labels().settings, point);
+        } else if (hit.kind == IslandHit::PanelPin) {
+            showTooltip(pinned() ? view_.labels().unpinPanel : view_.labels().pinPanel, point);
         } else if (hit.kind == IslandHit::Pin) {
             if (const auto* entry = view_.entry(hit.index)) {
                 showTooltip(entry->pinned ? view_.labels().unpinWindow : view_.labels().pinWindow, point);
@@ -310,7 +322,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
     case WM_LBUTTONDOWN: {
         const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         const auto hit = view_.hitTest(point);
-        if (hit.kind != IslandHit::None && hit.kind != IslandHit::Header && hit.kind != IslandHit::Window) {
+        if (hit.kind != IslandHit::None && hit.kind != IslandHit::Expand && hit.kind != IslandHit::Collapse &&
+            hit.kind != IslandHit::Window) {
             SetForegroundWindow(window);
         }
         if (hit.kind == IslandHit::Opacity || hit.kind == IslandHit::Volume) {
@@ -327,21 +340,20 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         }
         const auto hit = view_.hitTest(point);
         switch (hit.kind) {
-        case IslandHit::Header: command(IslandCommand::Close); break;
+        case IslandHit::Expand: command(IslandCommand::Open); break;
+        case IslandHit::Collapse: command(IslandCommand::Close); break;
         case IslandHit::Gear: showSettings(!view_.settingsOpen()); break;
-        case IslandHit::Tab: changeTab(static_cast<IslandTab>(hit.index)); break;
-        case IslandHit::Filter:
+        case IslandHit::PanelPin:
             hideTooltip();
-            if (view_.tab() != IslandTab::Windows) {
-                view_.setTab(IslandTab::Windows);
-            }
-            view_.setWindowFilter(static_cast<WindowFilter>(hit.index));
+            view_.setPinned(!pinned());
             render();
             break;
+        case IslandHit::Tab: changeTab(static_cast<IslandTab>(hit.index)); break;
         case IslandHit::Window: command(IslandCommand::Restore, hit.index); break;
         case IslandHit::Pin: command(IslandCommand::Pin, hit.index); break;
         case IslandHit::AutoMinimize: command(IslandCommand::AutoMinimize); break;
         case IslandHit::ShowMixer: command(IslandCommand::ShowMixer); break;
+        case IslandHit::ShowCompact: command(IslandCommand::ShowCompact); break;
         case IslandHit::Quit: command(IslandCommand::Quit); break;
         case IslandHit::Color: command(IslandCommand::Color); break;
         case IslandHit::Size: command(IslandCommand::Size, hit.index); break;

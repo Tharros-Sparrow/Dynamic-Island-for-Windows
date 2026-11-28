@@ -253,7 +253,6 @@ void WindowManager::refresh(HWND foreground, WindowsByMonitor& monitors, bool co
             }
             visible.push_back({id, monitor, pinned});
             fallback.try_emplace(monitor, id);
-            display->second.open.push_back({id, std::move(title), pinned});
             continue;
         }
 
@@ -288,7 +287,6 @@ void WindowManager::refresh(HWND foreground, WindowsByMonitor& monitors, bool co
             return order == CSTR_LESS_THAN;
         };
         std::ranges::stable_sort(display.minimized, byTitle);
-        std::ranges::stable_sort(display.open, byTitle);
     }
 
     if (!collect) {

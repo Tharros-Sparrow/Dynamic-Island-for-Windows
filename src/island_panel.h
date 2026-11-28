@@ -5,7 +5,8 @@
 constexpr UINT islandCommandMessage = WM_APP + 4;
 
 enum class IslandCommand : WORD {
-    Close, Restore, Pin, AutoMinimize, ShowMixer, Quit, Menu, Activate, Deactivate, TabChanged, Color, Opacity, Size, WindowMode, Language, Volume
+    Open, Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
+    Color, Opacity, Size, WindowMode, Language, Volume
 };
 
 class IslandPanel {
@@ -15,6 +16,7 @@ public:
     ~IslandPanel();
 
     HWND handle() const { return window_; }
+    bool pinned() const { return view_.pinned(); }
     const WindowEntry* entry(int index) const { return view_.entry(index); }
     bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
     bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }
