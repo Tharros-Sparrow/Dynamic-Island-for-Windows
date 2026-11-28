@@ -116,6 +116,7 @@ private:
     bool openedOnHover_{};
     bool choosingColor_{};
     bool menuOpen_{};
+    bool waitForFocusAfterRecovery_{};
     bool animate_{true};
     bool stopped_{};
     std::unordered_map<HMONITOR, Screen> screens_;
@@ -159,6 +160,10 @@ bool App::start(HINSTANCE instance) {
     focusEventSink = host_;
     focusHook_ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
                                 onForeground, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    waitForFocusAfterRecovery_ = windows_.restoreAutomaticallyMinimized();
+    if (waitForFocusAfterRecovery_) {
+        foreground_ = GetForegroundWindow();
+    }
     refresh();
     return true;
 }
@@ -209,17 +214,30 @@ void App::refresh() {
         saveSettingsAt_ = 0;
     }
     const HWND foreground = GetForegroundWindow();
+    const HWND active = applicationWindow(foreground);
+    const bool applicationActive = isApplicationWindow(active) && !IsIconic(active);
     if (foreground != foreground_) {
         foreground_ = foreground;
         stableAfter_ = now + 160;
+        if (applicationActive) {
+            waitForFocusAfterRecovery_ = false;
+        }
+    }
+    if (returning_) {
+        if (identifyWindow(returning_.handle) != returning_) {
+            returning_ = {};
+        } else if (active == returning_.handle && applicationActive) {
+            closePanel(false);
+        } else if (now >= returningUntil_) {
+            returning_ = {};
+        }
     }
     if (open_ && !choosingColor_ && !menuOpen_ && foreground && foreground != open_->handle() &&
-        (panelHadFocus_ || foreground != foregroundBeforePanel_)) {
+        (panelHadFocus_ || foreground != foregroundBeforePanel_) && (!returning_ || active != returning_.handle)) {
         closePanel(false);
     }
 
-    const HWND active = applicationWindow(foreground);
-    if (isApplicationWindow(active) && !IsIconic(active)) {
+    if (applicationActive) {
         lastAppFocus_ = identifyWindow(foreground);
         const auto screen = screens_.find(MonitorFromWindow(active, MONITOR_DEFAULTTONEAREST));
         if (screen != screens_.end()) {
@@ -227,14 +245,12 @@ void App::refresh() {
         }
     }
 
-    if (returning_ && ((active == returning_.handle && !IsIconic(active)) || now >= returningUntil_)) {
-        returning_ = {};
-    }
     WindowsByMonitor snapshot;
     for (const auto& [monitor, screen] : screens_) {
         snapshot.try_emplace(monitor, MonitorWindows{screen.visibleWindow, {}, {}});
     }
-    const bool collect = settings_.autoMinimize && !open_ && !choosingColor_ && !menuOpen_ && !returning_ && now >= stableAfter_;
+    const bool collect = settings_.autoMinimize && !waitForFocusAfterRecovery_ && !open_ && !choosingColor_ &&
+                         !menuOpen_ && !returning_ && now >= stableAfter_;
     windows_.refresh(foreground, snapshot, collect, returning_);
     for (auto& [monitor, display] : snapshot) {
         auto& screen = screens_.at(monitor);
@@ -308,6 +324,7 @@ void App::openPanel(IslandPanel& panel, bool fromHover) {
 }
 
 void App::closePanel(bool restoreFocus) {
+    returning_ = {};
     if (!open_) {
         return;
     }
@@ -336,14 +353,14 @@ void App::togglePanel(IslandPanel& panel) {
 
 void App::restoreWindow(const IslandPanel& panel, int index) {
     const auto* entry = panel.entry(index);
-    if (!entry) {
+    if (open_ != &panel || !entry) {
         return;
     }
     const WindowId target = entry->id;
-    if (windows_.activate(target)) {
+    returning_ = {};
+    if (windows_.requestActivation(target)) {
         returning_ = target;
         returningUntil_ = GetTickCount64() + 1000;
-        closePanel(false);
     }
     refresh();
 }
@@ -369,6 +386,11 @@ void App::changeSettings(const IslandSettings& settings) {
             screen.panel->setSettings(settings_);
         }
         if (policyChanged) {
+            if (!settings_.autoMinimize) {
+                windows_.restoreAutomaticallyMinimized();
+            } else {
+                waitForFocusAfterRecovery_ = false;
+            }
             refresh();
         }
     }

@@ -266,15 +266,15 @@ HICON loadWindowIcon(const WindowId& id, UINT dpi, int pixels) {
     if (replied && !large) {
         SendMessageTimeoutW(id.handle, WM_GETICON, ICON_SMALL, dpi, SMTO_ABORTIFHUNG | SMTO_BLOCK, 20, &messageIcon);
     }
-    const HICON small = !large && messageIcon ? reinterpret_cast<HICON>(messageIcon) :
-                                               reinterpret_cast<HICON>(GetClassLongPtrW(id.handle, GCLP_HICONSM));
-    if (iconWidth(small) >= pixels) {
-        return CopyIcon(small);
+    const HICON smallIcon = !large && messageIcon ? reinterpret_cast<HICON>(messageIcon) :
+                                                   reinterpret_cast<HICON>(GetClassLongPtrW(id.handle, GCLP_HICONSM));
+    if (iconWidth(smallIcon) >= pixels) {
+        return CopyIcon(smallIcon);
     }
-    if (HICON fileIcon = executableIcon(id, !large && !small)) {
+    if (HICON fileIcon = executableIcon(id, !large && !smallIcon)) {
         return fileIcon;
     }
-    return (large || small) ? CopyIcon(large ? large : small) : nullptr;
+    return (large || smallIcon) ? CopyIcon(large ? large : smallIcon) : nullptr;
 }
 
 constexpr float sliderInset = 9;

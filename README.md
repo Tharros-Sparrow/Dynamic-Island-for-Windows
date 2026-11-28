@@ -21,6 +21,7 @@ Minimized applications are moved from the Windows taskbar into a compact, custom
 ## Features
 
 - **Application management** — access minimized applications directly from the island.
+- **Automatic minimization** — opt in through the island settings to automatically minimize background windows. Turning it off restores windows automatically minimized by the island.
 - **Transparency** — adjust the opacity of the island.
 - **Color customization** — personalize the island's appearance.
 - **Application icons** — customize how application icons are displayed.

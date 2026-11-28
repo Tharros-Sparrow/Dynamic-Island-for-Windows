@@ -42,17 +42,18 @@ class WindowManager {
 public:
     ~WindowManager();
     void refresh(HWND foreground, WindowsByMonitor& monitors, bool collect, WindowId returning);
-    bool activate(const WindowId& window);
+    bool requestActivation(const WindowId& window);
     void togglePin(const WindowId& window);
+    bool restoreAutomaticallyMinimized();
     void restoreAll();
     void taskbarRecreated();
 
 private:
     struct ManagedWindow {
         WindowId id;
-        bool automaticallyMinimized{};
         bool seenMinimized{};
         bool tabRemoved{};
+        bool restoring{};
     };
 
     struct PinOverride {

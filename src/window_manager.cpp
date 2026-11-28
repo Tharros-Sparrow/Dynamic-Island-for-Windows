@@ -10,6 +10,9 @@ namespace {
 
 constexpr wchar_t removedTabProperty[] = L"AppHelper.RemovedTaskbarTab";
 constexpr wchar_t pinnedProperty[] = L"AppHelper.KeepWindowOpen";
+constexpr wchar_t autoMinimizedProperty[] = L"AppHelper.AutomaticallyMinimized";
+constexpr UINT_PTR minimizeRequested = 1;
+constexpr UINT_PTR minimizeObserved = 2;
 
 std::wstring windowTitle(HWND window) {
     wchar_t title[512]{};
@@ -21,6 +24,19 @@ BOOL CALLBACK enumerateWindows(HWND window, LPARAM data) {
     auto& handles = *reinterpret_cast<std::vector<HWND>*>(data);
     handles.push_back(window);
     return TRUE;
+}
+
+bool restoreAutomaticWindow(HWND window) {
+    const auto state = reinterpret_cast<UINT_PTR>(GetPropW(window, autoMinimizedProperty));
+    if (!state) {
+        return true;
+    }
+    // A queued minimize may still be pending on the owning thread.
+    if ((state == minimizeRequested || IsIconic(window)) && !ShowWindowAsync(window, SW_SHOWNOACTIVATE)) {
+        return false;
+    }
+    RemovePropW(window, autoMinimizedProperty);
+    return true;
 }
 
 } // namespace
@@ -178,11 +194,23 @@ void WindowManager::refresh(HWND foreground, WindowsByMonitor& monitors, bool co
             item = managed_.erase(item);
         } else if (!IsWindowVisible(window)) {
             RemovePropW(window, removedTabProperty);
+            RemovePropW(window, autoMinimizedProperty);
             item = managed_.erase(item);
+        } else if (state.restoring) {
+            restoreTaskbarButton(window);
+            if (restoreAutomaticWindow(window) && !IsIconic(window) && !GetPropW(window, removedTabProperty)) {
+                item = managed_.erase(item);
+            } else {
+                ++item;
+            }
         } else if (IsIconic(window)) {
+            if (!state.seenMinimized) {
+                SetPropW(window, autoMinimizedProperty, reinterpret_cast<HANDLE>(minimizeObserved));
+            }
             state.seenMinimized = true;
             ++item;
         } else if (state.seenMinimized) {
+            RemovePropW(window, autoMinimizedProperty);
             if (isApplicationWindow(window)) {
                 restoreTaskbarButton(window);
             }
@@ -232,8 +260,8 @@ void WindowManager::refresh(HWND foreground, WindowsByMonitor& monitors, bool co
         display->second.minimized.push_back({id, std::move(title), pinned});
         // The taskbar follows the current minimized state in both automatic and manual modes.
         if (id != returning) {
-            auto& state = managed_.try_emplace(window, ManagedWindow{id, false, true}).first->second;
-            if (!state.tabRemoved && IsIconic(window) && GetForegroundWindow() != window) {
+            auto& state = managed_.try_emplace(window, ManagedWindow{.id = id, .seenMinimized = true}).first->second;
+            if (!state.restoring && !state.tabRemoved && IsIconic(window) && GetForegroundWindow() != window) {
                 state.tabRemoved = removeTaskbarButton(window);
             }
         } else {
@@ -273,22 +301,48 @@ void WindowManager::refresh(HWND foreground, WindowsByMonitor& monitors, bool co
         const auto& id = candidate.id;
         if (!candidate.pinned && id.handle != active && id != monitors.at(candidate.monitor).visibleWindow &&
             id != returning && !managed_.contains(id.handle) && identifyWindow(id.handle) == id &&
-            !IsIconic(id.handle) && ShowWindowAsync(id.handle, SW_SHOWMINNOACTIVE)) {
-            managed_.emplace(id.handle, ManagedWindow{id, true});
+            !IsIconic(id.handle) && SetPropW(id.handle, autoMinimizedProperty, reinterpret_cast<HANDLE>(minimizeRequested))) {
+            if (ShowWindowAsync(id.handle, SW_SHOWMINNOACTIVE)) {
+                managed_.emplace(id.handle, ManagedWindow{.id = id});
+            } else {
+                RemovePropW(id.handle, autoMinimizedProperty);
+            }
         }
     }
 }
 
-bool WindowManager::activate(const WindowId& window) {
+bool WindowManager::requestActivation(const WindowId& window) {
     if (!window || identifyWindow(window.handle) != window || !isApplicationWindow(window.handle)) {
         return false;
     }
-    if (IsIconic(window.handle) && !ShowWindowAsync(window.handle, SW_RESTORE)) {
+    const bool needsRestore = IsIconic(window.handle);
+    if (needsRestore && !ShowWindowAsync(window.handle, SW_RESTORE)) {
         return false;
     }
     restoreTaskbarButton(window.handle);
-    SetForegroundWindow(window.handle);
-    return true;
+    const bool activated = applicationWindow(GetForegroundWindow()) == window.handle || SetForegroundWindow(window.handle);
+    return needsRestore || activated;
+}
+
+bool WindowManager::restoreAutomaticallyMinimized() {
+    std::vector<HWND> handles;
+    EnumWindows(enumerateWindows, reinterpret_cast<LPARAM>(&handles));
+
+    bool restoring = false;
+    for (HWND window : handles) {
+        if (!GetPropW(window, autoMinimizedProperty)) {
+            continue;
+        }
+        if (!IsWindowVisible(window)) {
+            RemovePropW(window, autoMinimizedProperty);
+            continue;
+        }
+        if (const auto id = identifyWindow(window)) {
+            managed_.insert_or_assign(window, ManagedWindow{.id = id, .restoring = true});
+            restoring = true;
+        }
+    }
+    return restoring;
 }
 
 void WindowManager::restoreAll() {
@@ -296,13 +350,8 @@ void WindowManager::restoreAll() {
         if (identifyWindow(window) != state.id || !IsWindowVisible(window)) {
             continue;
         }
-        if (isApplicationWindow(window)) {
-            restoreTaskbarButton(window);
-        }
-        if (state.automaticallyMinimized && (IsIconic(window) || !state.seenMinimized)) {
-            // Also queue restoration for a minimization still pending on the owning thread.
-            ShowWindowAsync(window, SW_SHOWNOACTIVATE);
-        }
+        restoreTaskbarButton(window);
+        restoreAutomaticWindow(window);
     }
     managed_.clear();
 }

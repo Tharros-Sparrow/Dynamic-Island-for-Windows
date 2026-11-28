@@ -16,7 +16,7 @@ struct IslandSettings {
     int opacity{96};
     IslandSize size{IslandSize::Medium};
     IslandWindowMode windowMode{IslandWindowMode::List};
-    bool autoMinimize{true};
+    bool autoMinimize{};
     bool showMixer{true};
     Language language{Language::Russian};
 

@@ -45,7 +45,7 @@ IslandSettings IslandSettings::load() {
                                          minimumOpacity, 100);
         result.size = static_cast<IslandSize>(std::clamp<int>(GetPrivateProfileIntW(section, L"Size", 1, path.c_str()), 0, 2));
         result.windowMode = GetPrivateProfileIntW(section, L"IconsOnly", 0, path.c_str()) ? IslandWindowMode::Icons : IslandWindowMode::List;
-        result.autoMinimize = GetPrivateProfileIntW(section, L"AutoMinimize", 1, path.c_str()) != 0;
+        result.autoMinimize = GetPrivateProfileIntW(section, L"AutoMinimize", result.autoMinimize, path.c_str()) != 0;
         result.showMixer = GetPrivateProfileIntW(section, L"ShowMixer", 1, path.c_str()) != 0;
         result.language = GetPrivateProfileIntW(section, L"Language", 0, path.c_str()) == 1 ? Language::English : Language::Russian;
     }
