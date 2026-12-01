@@ -5,6 +5,7 @@
 #include <array>
 
 #include "localization.h"
+#include "themes.h"
 
 inline constexpr wchar_t productName[] = L"Dynamic-Island-for-Windows";
 inline constexpr int minimumOpacity = 25;
@@ -31,10 +32,19 @@ struct IslandSettings {
     bool showMixer{true};
     bool showCompact{true};
     Language language{Language::Russian};
+    int themeIndex{};
+    COLORREF themeBackground{CLR_INVALID};
+    COLORREF themeForeground{CLR_INVALID};
 
     bool operator==(const IslandSettings&) const = default;
     float scale() const { return scalePercent / 100.0f; }
     POINT position(const RECT& area, SIZE size) const;
+    const IslandTheme* theme() const;
+    COLORREF background() const;
+    COLORREF foreground() const;
+    void selectTheme(int index);
+    void setBackground(COLORREF value);
+    void setForeground(COLORREF value);
     static IslandSettings load();
     void save() const;
 };

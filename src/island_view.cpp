@@ -25,8 +25,9 @@ constexpr float settingsFooter = 43;
 constexpr float listRowHeight = 52;
 constexpr float iconRowHeight = 63;
 constexpr float audioRowHeight = 55;
-constexpr float settingsHeight = 305;
+constexpr float settingsHeight = 321;
 constexpr float emptyHeight = 67;
+constexpr std::array languageNames{L"Русский", L"English"};
 
 struct Box {
     float x, y, width, height;
@@ -63,14 +64,20 @@ struct Palette {
     Color border;
 
     explicit Palette(const IslandSettings& settings) {
-        const BYTE red = GetRValue(settings.color), green = GetGValue(settings.color), blue = GetBValue(settings.color);
+        const COLORREF background = settings.background();
+        const auto* preset = settings.theme();
+        const BYTE red = GetRValue(background), green = GetGValue(background), blue = GetBValue(background);
         const bool light = 0.299 * red + 0.587 * green + 0.114 * blue >= 145;
         base = Color(255, red, green, blue);
         surface = Color(static_cast<BYTE>(settings.opacity * 255 / 100), red, green, blue);
         ink = light ? Color(255, 21, 23, 27) : Color(255, 247, 247, 249);
+        if (preset && settings.themeBackground == CLR_INVALID) {
+            ink = fromColorRef(preset->foreground);
+        }
         secondary = mix(base, ink, 0.71f);
-        accent = light ? Color(255, 31, 65, 117) : Color(255, 189, 216, 252);
-        amber = light ? Color(255, 91, 45, 0) : Color(255, 255, 207, 136);
+        accent = preset ? fromColorRef(preset->accent) : light ? Color(255, 31, 65, 117) : Color(255, 189, 216, 252);
+        amber = preset ? fromColorRef(preset->extraColors ? (*preset->extraColors)[2] : preset->accent) :
+                light ? Color(255, 91, 45, 0) : Color(255, 255, 207, 136);
         tile = mix(base, ink, 0.08f);
         hover = mix(base, ink, 0.15f);
         border = mix(base, ink, 0.25f);
@@ -389,7 +396,7 @@ bool IslandView::setLevels(const std::vector<AudioLevel>& levels) {
 void IslandView::setExpanded(bool expanded) {
     expanded_ = expanded;
     settingsOpen_ = false;
-    colorTarget_ = IslandColorTarget::None;
+    settingsDetail_ = IslandSettingsDetail::Overview;
     setTab(IslandTab::Windows);
     if (!expanded) {
         pinned_ = false;
@@ -404,7 +411,7 @@ void IslandView::resetAnimation() {
 
 void IslandView::setSettingsOpen(bool open) {
     settingsOpen_ = open;
-    colorTarget_ = IslandColorTarget::None;
+    settingsDetail_ = IslandSettingsDetail::Overview;
     firstRow_ = 0;
     selected_ = -1;
     hover_ = {};
@@ -412,19 +419,49 @@ void IslandView::setSettingsOpen(bool open) {
 
 void IslandView::setSettingsPage(IslandSettingsPage page) {
     settingsPage_ = page;
-    setColorTarget(IslandColorTarget::None);
+    setSettingsDetail(IslandSettingsDetail::Overview);
 }
 
-void IslandView::setColorTarget(IslandColorTarget target) {
-    colorTarget_ = target;
+void IslandView::setSettingsDetail(IslandSettingsDetail detail) {
+    settingsDetail_ = detail;
     hover_ = {};
 }
 
 COLORREF IslandView::paletteColor() const {
-    if (colorTarget_ == IslandColorTarget::Text) {
-        return settings_.textColor == CLR_INVALID ? Palette(settings_).ink.ToCOLORREF() : settings_.textColor;
+    if (settingsDetail_ == IslandSettingsDetail::TextColor) {
+        const COLORREF foreground = settings_.foreground();
+        return foreground == CLR_INVALID ? Palette(settings_).ink.ToCOLORREF() : foreground;
     }
-    return settings_.color;
+    return settings_.background();
+}
+
+float IslandView::settingsBodyHeight() const {
+    switch (settingsDetail_) {
+    case IslandSettingsDetail::Fonts: return 174;
+    case IslandSettingsDetail::Language: return 78;
+    case IslandSettingsDetail::AppDisplay: return 105;
+    case IslandSettingsDetail::Overview:
+        if (settingsPage_ == IslandSettingsPage::Appearance) return 284;
+        if (settingsPage_ == IslandSettingsPage::General) return 238;
+        return settingsHeight;
+    default: return settingsHeight;
+    }
+}
+
+std::array<COLORREF, islandSwatches.size()> IslandView::swatches() const {
+    const auto* preset = settings_.theme();
+    if (!preset) {
+        return islandSwatches;
+    }
+    std::array<COLORREF, islandSwatches.size()> colors;
+    colors.fill(CLR_INVALID);
+    colors[0] = preset->background;
+    colors[1] = preset->foreground;
+    colors[2] = preset->accent;
+    if (preset->extraColors) {
+        std::ranges::copy(*preset->extraColors, colors.begin() + 3);
+    }
+    return colors;
 }
 
 void IslandView::setTab(IslandTab tab) {
@@ -525,7 +562,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const int visibleRows = std::min(count, rowLimit_);
     firstRow_ = std::clamp(firstRow_, 0, std::max(0, count - rowLimit_));
     const float rowsHeight = visibleRows ? visibleRows * itemHeight : emptyHeight;
-    const float bodyHeight = settingsOpen_ ? settingsHeight :
+    const float bodyHeight = settingsOpen_ ? settingsBodyHeight() :
                              splitMixer ? std::max(85.0f, rowsHeight) : masterHeight + rowsHeight;
     const float nextHeight = expanded_ ? bodyTop + bodyHeight + footer : compactHeight;
 
@@ -584,10 +621,11 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         const FontFamily uiFont(islandFonts.front());
         const FontFamily chosenFont(islandFonts[settings_.fontIndex]);
         const FontFamily& islandFont = chosenFont.GetLastStatus() == Ok ? chosenFont : uiFont;
-        const Color islandInk = settings_.textColor == CLR_INVALID ? color.ink : fromColorRef(settings_.textColor);
+        const COLORREF foreground = settings_.foreground();
+        const Color islandInk = foreground == CLR_INVALID ? color.ink : fromColorRef(foreground);
         const auto drawText = [&](std::wstring_view value, Box box, Color ink, float size,
                                   INT weight = FontStyleRegular, StringAlignment align = StringAlignmentNear) {
-            if (!settingsOpen_ && settings_.textColor != CLR_INVALID) {
+            if (!settingsOpen_ && foreground != CLR_INVALID) {
                 ink = islandInk;
             }
             text(graphics, settingsOpen_ ? uiFont : islandFont, value, box, ink, size, weight, align, settings_.opacity < 70);
@@ -820,12 +858,80 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                      StringAlignmentCenter, false);
             };
 
-            if (colorTarget_ != IslandColorTarget::None) {
-                const bool textPalette = colorTarget_ == IslandColorTarget::Text;
+            const auto backButton = [&] {
+                const Box box{x, bodyTop, 76, 30};
+                fill(graphics, box, 15, color.tile);
+                button({IslandHit::SettingsDetail, static_cast<int>(IslandSettingsDetail::Overview)}, box, strings.back, false);
+            };
+            const auto choicesHeader = [&](std::wstring_view label) {
+                backButton();
+                drawText(label, {x + 88, bodyTop, content.width - 88, 30}, color.ink, 14, FontStyleBold);
+            };
+            const auto choiceBox = [&](int index, int columns) {
+                constexpr float gap = 8;
+                const float width = (content.width - static_cast<float>(columns - 1) * gap) / static_cast<float>(columns);
+                return Box{x + static_cast<float>(index % columns) * (width + gap),
+                           bodyTop + 40 + 27.0f * static_cast<float>(index / columns), width, 24};
+            };
+            const auto choice = [&](IslandHit action, Box box, std::wstring_view label, bool selected,
+                                    const FontFamily& family, float leftInset = 10.0f) {
+                fill(graphics, box, 9, selected ? selectedTile : hover_ == action ? color.hover : color.tile);
+                text(graphics, family, label, {box.x + leftInset, box.y, box.width - leftInset - 5, box.height},
+                     selected ? color.ink : color.secondary, 12, selected ? FontStyleBold : FontStyleRegular,
+                     StringAlignmentNear, settings_.opacity < 70);
+                hit(action, box);
+            };
+            const auto settingsLink = [&](IslandSettingsDetail detail, float y, std::wstring_view label, std::wstring_view value) {
+                const Box row{x, y, content.width, 32};
+                const IslandHit action{IslandHit::SettingsDetail, static_cast<int>(detail)};
+                fill(graphics, row, 13, hover_ == action ? color.hover : color.tile);
+                drawText(label, {x + 11, y, content.width / 2 - 11, 32}, color.ink, 13);
+                drawText(value, {x + content.width / 2, y, content.width / 2 - 28, 32}, color.secondary, 12,
+                         FontStyleRegular, StringAlignmentFar);
+                chevron(graphics, right - 16, y + 16, color.secondary, false);
+                hit(action, row);
+            };
+
+            if (settingsDetail_ == IslandSettingsDetail::Themes) {
+                choicesHeader(strings.theme);
+                auto customSettings = settings_;
+                customSettings.selectTheme(0);
+                const Palette customColors(customSettings);
+                for (int index = 0; index <= static_cast<int>(islandThemes.size()); ++index) {
+                    const auto* preset = index == 0 ? nullptr : &islandThemes[index - 1];
+                    const Box box = choiceBox(index, 2);
+                    choice({IslandHit::Theme, index}, box, preset ? preset->name : strings.customTheme,
+                           index == settings_.themeIndex, uiFont, 42);
+                    fill(graphics, {box.x + 8, box.y + 6, 12, 12}, 3, color.border);
+                    fill(graphics, {box.x + 9, box.y + 7, 10, 10}, 2, preset ? fromColorRef(preset->background) : customColors.base);
+                    fill(graphics, {box.x + 23, box.y + 6, 12, 12}, 3, preset ? fromColorRef(preset->accent) : customColors.accent);
+                }
+            } else if (settingsDetail_ == IslandSettingsDetail::Fonts) {
+                choicesHeader(strings.font);
+                for (int index = 0; index < static_cast<int>(islandFonts.size()); ++index) {
+                    const FontFamily option(islandFonts[index]);
+                    choice({IslandHit::Font, index}, choiceBox(index, 2), islandFonts[index], index == settings_.fontIndex,
+                           option.GetLastStatus() == Ok ? option : uiFont);
+                }
+                preview(bodyTop + 134);
+            } else if (settingsDetail_ == IslandSettingsDetail::Language) {
+                choicesHeader(strings.language);
+                for (int index = 0; index < static_cast<int>(languageNames.size()); ++index) {
+                    choice({IslandHit::Language, index}, choiceBox(index, 2), languageNames[index],
+                           index == static_cast<int>(settings_.language), uiFont);
+                }
+            } else if (settingsDetail_ == IslandSettingsDetail::AppDisplay) {
+                choicesHeader(strings.appDisplay);
+                for (int index = 0; index < static_cast<int>(strings.windowModes.size()); ++index) {
+                    choice({IslandHit::WindowMode, index}, choiceBox(index, 1), strings.windowModes[index],
+                           index == static_cast<int>(settings_.windowMode), uiFont);
+                }
+            } else if (settingsDetail_ == IslandSettingsDetail::BackgroundColor || settingsDetail_ == IslandSettingsDetail::TextColor) {
+                const bool textPalette = settingsDetail_ == IslandSettingsDetail::TextColor;
+                const auto* preset = settings_.theme();
                 const COLORREF selected = paletteColor();
                 const Color swatchColor = fromColorRef(selected);
-                fill(graphics, {x, bodyTop, 76, 30}, 15, color.tile);
-                button({IslandHit::PaletteBack}, {x, bodyTop, 76, 30}, strings.back, false);
+                backButton();
                 drawText(textPalette ? strings.textColor : strings.color, {x + 88, bodyTop, content.width - 186, 30},
                          color.ink, 14, FontStyleBold);
                 fill(graphics, {right - 90, bodyTop + 6, 19, 18}, 5, color.border);
@@ -833,13 +939,14 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 drawText(colorHex(selected), {right - 66, bodyTop, 64, 30}, color.secondary, 12, FontStyleBold,
                          StringAlignmentFar);
 
-                constexpr int columns = 6;
+                const auto colors = swatches();
+                const int columns = preset && !preset->extraColors ? 3 : 6;
                 constexpr float gap = 7;
-                const float swatchWidth = (content.width - (columns - 1) * gap) / columns;
-                for (int index = 0; index < static_cast<int>(islandSwatches.size()); ++index) {
+                const float swatchWidth = (content.width - static_cast<float>(columns - 1) * gap) / static_cast<float>(columns);
+                for (int index = 0; index < static_cast<int>(colors.size()) && colors[index] != CLR_INVALID; ++index) {
                     const Box box{x + (swatchWidth + gap) * (index % columns), bodyTop + 47 + 37.0f * (index / columns),
                                   swatchWidth, 30};
-                    const auto value = islandSwatches[index];
+                    const auto value = colors[index];
                     const IslandHit action{IslandHit::Swatch, index};
                     const bool emphasized = value == selected || hover_ == action;
                     fill(graphics, box, 9, emphasized ? color.ink : color.border);
@@ -866,7 +973,9 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 if (textPalette) {
                     const Box automatic{x, bodyTop + 235, content.width, 28};
                     fill(graphics, automatic, 14, color.tile);
-                    button({IslandHit::AutomaticTextColor}, automatic, strings.automaticColor, settings_.textColor == CLR_INVALID);
+                    const COLORREF override = preset ? settings_.themeForeground : settings_.textColor;
+                    button({IslandHit::AutomaticTextColor}, automatic, preset ? strings.themeTextColor : strings.automaticColor,
+                           override == CLR_INVALID);
                 }
                 preview(bodyTop + 272);
             } else {
@@ -882,54 +991,34 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                     sectionTitle(strings.alignment, formTop + 163);
                     segments(IslandHit::Alignment, formTop + 187, strings.alignments, static_cast<int>(settings_.alignment));
                 } else if (settingsPage_ == IslandSettingsPage::Appearance) {
-                    const auto colorButton = [&](IslandColorTarget target, float y, std::wstring_view label, COLORREF value,
+                    const auto* preset = settings_.theme();
+                    settingsLink(IslandSettingsDetail::Themes, formTop, strings.theme, preset ? preset->name : strings.customTheme);
+
+                    const auto colorButton = [&](IslandSettingsDetail detail, float y, std::wstring_view label, COLORREF value,
                                                  std::wstring_view description) {
-                        const IslandHit action{IslandHit::Color, static_cast<int>(target)};
-                        const Box row{x, y, content.width, 34};
+                        const IslandHit action{IslandHit::SettingsDetail, static_cast<int>(detail)};
+                        const Box row{x, y, content.width, 32};
                         fill(graphics, row, 13, hover_ == action ? color.hover : color.tile);
-                        drawText(label, {x + 11, y, content.width - 179, 34}, color.ink, 13);
-                        fill(graphics, {right - 159, y + 8, 19, 18}, 5, color.border);
-                        fill(graphics, {right - 158, y + 9, 17, 16}, 4, fromColorRef(value));
-                        drawText(description, {right - 134, y, 124, 34}, color.secondary, 12, FontStyleRegular,
+                        drawText(label, {x + 11, y, content.width - 179, 32}, color.ink, 13);
+                        fill(graphics, {right - 159, y + 7, 19, 18}, 5, color.border);
+                        fill(graphics, {right - 158, y + 8, 17, 16}, 4, fromColorRef(value));
+                        drawText(description, {right - 134, y, 124, 32}, color.secondary, 12, FontStyleRegular,
                                  StringAlignmentFar);
                         hit(action, row);
                     };
-                    colorButton(IslandColorTarget::Background, formTop, strings.color, settings_.color, colorHex(settings_.color));
-                    const auto textDescription = settings_.textColor == CLR_INVALID ? std::wstring(strings.automatic) :
-                                                 colorHex(settings_.textColor);
-                    colorButton(IslandColorTarget::Text, formTop + 39, strings.textColor, islandInk.ToCOLORREF(), textDescription);
-                    range({IslandHit::Opacity}, formTop + 79, strings.opacity, settings_.opacity, minimumOpacity, 100);
-                    sectionTitle(strings.font, formTop + 131);
-                    constexpr int columns = 3;
-                    const float width = (content.width - 12) / columns;
-                    for (int index = 0; index < static_cast<int>(islandFonts.size()); ++index) {
-                        const IslandHit action{IslandHit::Font, index};
-                        const bool selected = index == settings_.fontIndex;
-                        const Box box{x + (width + 6) * (index % columns), formTop + 155 + 33.0f * (index / columns),
-                                      width, 28};
-                        fill(graphics, box, 14, selected ? selectedTile : hover_ == action ? color.hover : color.tile);
-                        const FontFamily option(islandFonts[index]);
-                        text(graphics, option.GetLastStatus() == Ok ? option : uiFont, islandFonts[index], box,
-                             selected ? color.ink : color.secondary, 12, FontStyleBold, StringAlignmentCenter, false);
-                        hit(action, box);
-                    }
-                    preview(formTop + 224);
+                    const COLORREF background = settings_.background();
+                    colorButton(IslandSettingsDetail::BackgroundColor, formTop + 37, strings.color, background, colorHex(background));
+                    const auto textDescription = preset && settings_.themeForeground == CLR_INVALID ? std::wstring(strings.themeTextColor) :
+                                                 foreground == CLR_INVALID ? std::wstring(strings.automatic) : colorHex(foreground);
+                    colorButton(IslandSettingsDetail::TextColor, formTop + 73, strings.textColor, islandInk.ToCOLORREF(), textDescription);
+                    range({IslandHit::Opacity}, formTop + 106, strings.opacity, settings_.opacity, minimumOpacity, 100);
+                    settingsLink(IslandSettingsDetail::Fonts, formTop + 159, strings.font, islandFonts[settings_.fontIndex]);
+                    preview(formTop + 203);
                 } else {
-                    sectionTitle(strings.appDisplay, formTop);
-                    for (int index = 0; index < static_cast<int>(strings.windowModes.size()); ++index) {
-                        const float y = formTop + 24 + 33.0f * static_cast<float>(index);
-                        const bool selected = static_cast<int>(settings_.windowMode) == index;
-                        const IslandHit action{IslandHit::WindowMode, index};
-                        const Box row{x, y, content.width, 29};
-                        fill(graphics, row, 12, selected ? selectedTile : hover_ == action ? color.hover : color.tile);
-                        drawText(strings.windowModes[index], {x + 10, y, content.width - 35, 29}, color.ink, 12);
-                        if (selected) {
-                            drawText(L"✓", {right - 24, y, 17, 29}, color.accent, 13, FontStyleBold, StringAlignmentCenter);
-                        }
-                        hit(action, row);
-                    }
-                    sectionTitle(strings.language, formTop + 91);
-                    segments(IslandHit::Language, formTop + 113, std::array{L"Русский", L"English"}, static_cast<int>(settings_.language));
+                    settingsLink(IslandSettingsDetail::AppDisplay, formTop, strings.appDisplay,
+                                 strings.windowModeNames[static_cast<std::size_t>(settings_.windowMode)]);
+                    settingsLink(IslandSettingsDetail::Language, formTop + 37, strings.language,
+                                 languageNames[static_cast<std::size_t>(settings_.language)]);
                     const auto toggle = [&](IslandHit action, float y, std::wstring_view label, bool enabled) {
                         const Box row{x, y, content.width, 30};
                         fill(graphics, row, 13, hover_ == action ? color.hover : color.tile);
@@ -939,9 +1028,9 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                         fill(graphics, {track + (enabled ? 20.0f : 3.0f), y + 9, 12, 12}, 6, enabled ? color.base : color.ink);
                         hit(action, row);
                     };
-                    toggle({IslandHit::AutoMinimize}, formTop + 153, strings.autoMinimize, settings_.autoMinimize);
-                    toggle({IslandHit::ShowMixer}, formTop + 187, strings.showMixer, settings_.showMixer);
-                    toggle({IslandHit::ShowCompact}, formTop + 221, strings.showCompact, settings_.showCompact);
+                    toggle({IslandHit::AutoMinimize}, formTop + 83, strings.autoMinimize, settings_.autoMinimize);
+                    toggle({IslandHit::ShowMixer}, formTop + 117, strings.showMixer, settings_.showMixer);
+                    toggle({IslandHit::ShowCompact}, formTop + 151, strings.showCompact, settings_.showCompact);
                 }
             }
             graphics.DrawLine(&rule, content.x, content.bottom(), content.right(), content.bottom());

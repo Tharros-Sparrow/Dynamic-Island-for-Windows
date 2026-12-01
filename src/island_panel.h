@@ -7,7 +7,7 @@ constexpr UINT islandColorMessage = WM_APP + 5;
 
 enum class IslandCommand : WORD {
     Open, Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
-    Opacity, Size, Edge, Alignment, Font, WindowMode, Language, Volume
+    Opacity, Size, Edge, Alignment, Font, Theme, WindowMode, Language, Volume
 };
 
 class IslandPanel {
@@ -19,7 +19,7 @@ public:
     HWND handle() const { return window_; }
     bool pinned() const { return view_.pinned(); }
     bool settingsOpen() const { return view_.settingsOpen(); }
-    IslandColorTarget colorTarget() const { return view_.colorTarget(); }
+    IslandSettingsDetail settingsDetail() const { return view_.settingsDetail(); }
     const WindowEntry* entry(int index) const { return view_.entry(index); }
     bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
     bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }

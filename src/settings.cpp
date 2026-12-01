@@ -23,6 +23,11 @@ std::filesystem::path settingsPath() {
     return std::filesystem::path(path) / productName / L"settings.ini";
 }
 
+COLORREF readOptionalColor(const wchar_t* key, const std::filesystem::path& path) {
+    const UINT color = GetPrivateProfileIntW(section, key, -1, path.c_str());
+    return color <= 0xffffff ? color : CLR_INVALID;
+}
+
 } // namespace
 
 POINT IslandSettings::position(const RECT& area, SIZE size) const {
@@ -31,6 +36,46 @@ POINT IslandSettings::position(const RECT& area, SIZE size) const {
     const LONG x = alignment == IslandAlignment::Left ? 0 :
                    alignment == IslandAlignment::Right ? spareWidth : spareWidth / 2;
     return {area.left + x, area.top + (edge == IslandEdge::Bottom ? spareHeight : 0)};
+}
+
+const IslandTheme* IslandSettings::theme() const {
+    return themeIndex > 0 && themeIndex <= static_cast<int>(islandThemes.size()) ? &islandThemes[themeIndex - 1] : nullptr;
+}
+
+COLORREF IslandSettings::background() const {
+    if (const auto* preset = theme()) {
+        return themeBackground == CLR_INVALID ? preset->background : themeBackground;
+    }
+    return color;
+}
+
+COLORREF IslandSettings::foreground() const {
+    if (const auto* preset = theme()) {
+        return themeForeground == CLR_INVALID ? preset->foreground : themeForeground;
+    }
+    return textColor;
+}
+
+void IslandSettings::selectTheme(int index) {
+    themeIndex = std::clamp(index, 0, static_cast<int>(islandThemes.size()));
+    themeBackground = CLR_INVALID;
+    themeForeground = CLR_INVALID;
+}
+
+void IslandSettings::setBackground(COLORREF value) {
+    if (const auto* preset = theme()) {
+        themeBackground = value == preset->background ? CLR_INVALID : value;
+    } else {
+        color = value;
+    }
+}
+
+void IslandSettings::setForeground(COLORREF value) {
+    if (const auto* preset = theme()) {
+        themeForeground = value == preset->foreground ? CLR_INVALID : value;
+    } else {
+        textColor = value;
+    }
 }
 
 IslandSettings IslandSettings::load() {
@@ -47,8 +92,15 @@ IslandSettings IslandSettings::load() {
                                                0, static_cast<int>(islandScalePresets.size()) - 1);
         result.scalePercent = std::clamp<int>(GetPrivateProfileIntW(section, L"ScalePercent", islandScalePresets[legacySize], path.c_str()),
                                                minimumScale, maximumScale);
-        const auto textColor = GetPrivateProfileIntW(section, L"TextColor", -1, path.c_str());
-        result.textColor = textColor <= 0xffffff ? textColor : CLR_INVALID;
+        result.textColor = readOptionalColor(L"TextColor", path);
+        wchar_t themeId[64]{};
+        const auto length = GetPrivateProfileStringW(section, L"Theme", L"", themeId, std::size(themeId), path.c_str());
+        const auto theme = std::ranges::find(islandThemes, std::wstring_view(themeId, length), &IslandTheme::id);
+        if (theme != islandThemes.end()) {
+            result.themeIndex = static_cast<int>(theme - islandThemes.begin()) + 1;
+            result.themeBackground = readOptionalColor(L"ThemeBackground", path);
+            result.themeForeground = readOptionalColor(L"ThemeForeground", path);
+        }
         result.fontIndex = std::clamp<int>(GetPrivateProfileIntW(section, L"Font", 0, path.c_str()),
                                             0, static_cast<int>(islandFonts.size()) - 1);
         result.edge = GetPrivateProfileIntW(section, L"Edge", 0, path.c_str()) == 1 ? IslandEdge::Bottom : IslandEdge::Top;
@@ -78,6 +130,10 @@ void IslandSettings::save() const {
         WritePrivateProfileStringW(section, L"Opacity", std::to_wstring(opacity).c_str(), path.c_str());
         WritePrivateProfileStringW(section, L"ScalePercent", std::to_wstring(scalePercent).c_str(), path.c_str());
         WritePrivateProfileStringW(section, L"TextColor", std::to_wstring(static_cast<int>(textColor)).c_str(), path.c_str());
+        const auto* preset = theme();
+        WritePrivateProfileStringW(section, L"Theme", preset ? preset->id.data() : L"", path.c_str());
+        WritePrivateProfileStringW(section, L"ThemeBackground", std::to_wstring(static_cast<int>(themeBackground)).c_str(), path.c_str());
+        WritePrivateProfileStringW(section, L"ThemeForeground", std::to_wstring(static_cast<int>(themeForeground)).c_str(), path.c_str());
         WritePrivateProfileStringW(section, L"Font", std::to_wstring(fontIndex).c_str(), path.c_str());
         WritePrivateProfileStringW(section, L"Edge", std::to_wstring(static_cast<int>(edge)).c_str(), path.c_str());
         WritePrivateProfileStringW(section, L"Alignment", std::to_wstring(static_cast<int>(alignment)).c_str(), path.c_str());

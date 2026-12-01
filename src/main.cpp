@@ -435,6 +435,7 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
     case IslandCommand::Edge:
     case IslandCommand::Alignment:
     case IslandCommand::Font:
+    case IslandCommand::Theme:
     case IslandCommand::WindowMode:
     case IslandCommand::AutoMinimize:
     case IslandCommand::ShowMixer:
@@ -456,6 +457,9 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             break;
         case IslandCommand::Font:
             settings.fontIndex = std::clamp(index, 0, static_cast<int>(islandFonts.size()) - 1);
+            break;
+        case IslandCommand::Theme:
+            settings.selectTheme(index);
             break;
         case IslandCommand::WindowMode:
             settings.windowMode = index == 1 ? IslandWindowMode::Icons : IslandWindowMode::List;
@@ -594,11 +598,11 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
             return 0;
         }
         auto settings = settings_;
-        const auto target = open_->colorTarget();
-        if (target == IslandColorTarget::Text && (wParam <= 0xffffff || wParam == CLR_INVALID)) {
-            settings.textColor = static_cast<COLORREF>(wParam);
-        } else if (target == IslandColorTarget::Background && wParam <= 0xffffff) {
-            settings.color = static_cast<COLORREF>(wParam);
+        const auto detail = open_->settingsDetail();
+        if (detail == IslandSettingsDetail::TextColor && (wParam <= 0xffffff || wParam == CLR_INVALID)) {
+            settings.setForeground(static_cast<COLORREF>(wParam));
+        } else if (detail == IslandSettingsDetail::BackgroundColor && wParam <= 0xffffff) {
+            settings.setBackground(static_cast<COLORREF>(wParam));
         }
         changeSettings(settings);
         return 0;

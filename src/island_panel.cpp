@@ -393,15 +393,12 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             view_.setSettingsPage(static_cast<IslandSettingsPage>(hit.index));
             render();
             break;
-        case IslandHit::Color:
-            view_.setColorTarget(static_cast<IslandColorTarget>(hit.index));
+        case IslandHit::SettingsDetail:
+            view_.setSettingsDetail(static_cast<IslandSettingsDetail>(hit.index));
             render();
             break;
-        case IslandHit::PaletteBack:
-            view_.setColorTarget(IslandColorTarget::None);
-            render();
-            break;
-        case IslandHit::Swatch: applyColor(islandSwatches[hit.index]); break;
+        case IslandHit::Theme: command(IslandCommand::Theme, hit.index); break;
+        case IslandHit::Swatch: applyColor(view_.swatches()[hit.index]); break;
         case IslandHit::AutomaticTextColor: applyColor(CLR_INVALID); break;
         case IslandHit::Edge: command(IslandCommand::Edge, hit.index); break;
         case IslandHit::Alignment: command(IslandCommand::Alignment, hit.index); break;
@@ -435,8 +432,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
     case WM_KEYDOWN:
         if (view_.expanded()) {
             if (wParam == VK_ESCAPE) {
-                if (view_.colorTarget() != IslandColorTarget::None) {
-                    view_.setColorTarget(IslandColorTarget::None);
+                if (view_.settingsDetail() != IslandSettingsDetail::Overview) {
+                    view_.setSettingsDetail(IslandSettingsDetail::Overview);
                     render();
                 } else if (view_.settingsOpen()) {
                     showSettings(false);
