@@ -4,12 +4,10 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <commctrl.h>
-#include <commdlg.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
-#include <array>
 #include <memory>
 
 namespace {
@@ -56,14 +54,6 @@ void returnFocus(WindowId window) {
     }
 }
 
-UINT_PTR CALLBACK colorDialogHook(HWND dialog, UINT message, WPARAM, LPARAM data) {
-    if (message == WM_INITDIALOG) {
-        const auto* request = reinterpret_cast<const CHOOSECOLORW*>(data);
-        SetWindowTextW(dialog, reinterpret_cast<const wchar_t*>(request->lCustData));
-    }
-    return 0;
-}
-
 class App {
 public:
     ~App();
@@ -87,7 +77,6 @@ private:
     void restoreWindow(const IslandPanel& panel, int index);
     void refreshMixer(bool force = false);
     void changeSettings(const IslandSettings& settings);
-    void chooseColor(HWND owner);
     void handleCommand(HWND source, IslandCommand action, int index);
     void addTrayIcon();
     void showMenu(POINT point, IslandPanel& panel);
@@ -114,7 +103,6 @@ private:
     bool trayVersion4_{};
     bool panelHadFocus_{};
     bool openedOnHover_{};
-    bool choosingColor_{};
     bool menuOpen_{};
     bool waitForFocusAfterRecovery_{};
     bool animate_{true};
@@ -235,7 +223,7 @@ void App::refresh() {
             returning_ = {};
         }
     }
-    if (open_ && !open_->pinned() && !choosingColor_ && !menuOpen_ && foreground && foreground != open_->handle() &&
+    if (open_ && !open_->pinned() && !menuOpen_ && foreground && foreground != open_->handle() &&
         (panelHadFocus_ || foreground != foregroundBeforePanel_) && (!returning_ || active != returning_.handle)) {
         closePanel(false);
     }
@@ -253,7 +241,7 @@ void App::refresh() {
         snapshot.try_emplace(monitor, MonitorWindows{screen.visibleWindow, {}});
     }
     const bool collect = settings_.autoMinimize && !waitForFocusAfterRecovery_ &&
-                         (!open_ || (open_->pinned() && applicationActive)) && !choosingColor_ && !menuOpen_ &&
+                         (!open_ || (open_->pinned() && applicationActive)) && !menuOpen_ &&
                          !returning_ && now >= stableAfter_;
     windows_.refresh(foreground, snapshot, collect, returning_);
     for (auto& [monitor, display] : snapshot) {
@@ -265,14 +253,14 @@ void App::refresh() {
 }
 
 void App::trackPointer() {
-    if (stopped_ || choosingColor_ || menuOpen_ || (open_ && open_->draggingSlider())) {
+    if (stopped_ || menuOpen_ || (open_ && open_->draggingSlider())) {
         outsideSince_ = 0;
         return;
     }
     if (open_ && (openedOnHover_ || open_->pinned()) && !open_->canRevealOnHover()) {
         closePanel(true);
     }
-    if (open_ && open_->pinned()) {
+    if (open_ && (open_->pinned() || open_->settingsOpen())) {
         outsideSince_ = 0;
         hoverCandidate_ = nullptr;
         return;
@@ -315,7 +303,7 @@ IslandPanel* App::panelAt(POINT point) const {
 }
 
 void App::openPanel(IslandPanel& panel, bool fromHover) {
-    if (open_ == &panel || choosingColor_) {
+    if (open_ == &panel) {
         return;
     }
     closePanel(fromHover);
@@ -404,26 +392,6 @@ void App::changeSettings(const IslandSettings& settings) {
     }
 }
 
-void App::chooseColor(HWND owner) {
-    static std::array<COLORREF, 16> customColors{defaultIslandColor, RGB(22, 52, 53), RGB(48, 36, 75), RGB(229, 235, 244)};
-    CHOOSECOLORW request{};
-    request.lStructSize = sizeof(request);
-    request.hwndOwner = owner;
-    request.rgbResult = settings_.color;
-    request.lpCustColors = customColors.data();
-    request.Flags = CC_FULLOPEN | CC_RGBINIT | CC_ENABLEHOOK;
-    request.lCustData = reinterpret_cast<LPARAM>(interfaceText(settings_.language).color);
-    request.lpfnHook = colorDialogHook;
-    choosingColor_ = true;
-    const BOOL chosen = ChooseColorW(&request);
-    choosingColor_ = false;
-    if (chosen && !stopped_) {
-        auto settings = settings_;
-        settings.color = request.rgbResult;
-        changeSettings(settings);
-    }
-}
-
 void App::handleCommand(HWND source, IslandCommand action, int index) {
     if (stopped_) {
         return;
@@ -462,13 +430,11 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
     case IslandCommand::TabChanged:
         refreshMixer(true);
         break;
-    case IslandCommand::Color:
-        if (open_ == &panel && !choosingColor_) {
-            chooseColor(source);
-        }
-        break;
     case IslandCommand::Opacity:
     case IslandCommand::Size:
+    case IslandCommand::Edge:
+    case IslandCommand::Alignment:
+    case IslandCommand::Font:
     case IslandCommand::WindowMode:
     case IslandCommand::AutoMinimize:
     case IslandCommand::ShowMixer:
@@ -480,7 +446,16 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             settings.opacity = minimumOpacity + (std::clamp(index, 0, 100) * (100 - minimumOpacity) + 50) / 100;
             break;
         case IslandCommand::Size:
-            settings.size = static_cast<IslandSize>(std::clamp(index, 0, 2));
+            settings.scalePercent = std::clamp(index, minimumScale, maximumScale);
+            break;
+        case IslandCommand::Edge:
+            settings.edge = index == 1 ? IslandEdge::Bottom : IslandEdge::Top;
+            break;
+        case IslandCommand::Alignment:
+            settings.alignment = static_cast<IslandAlignment>(std::clamp(index, 0, 2));
+            break;
+        case IslandCommand::Font:
+            settings.fontIndex = std::clamp(index, 0, static_cast<int>(islandFonts.size()) - 1);
             break;
         case IslandCommand::WindowMode:
             settings.windowMode = index == 1 ? IslandWindowMode::Icons : IslandWindowMode::List;
@@ -526,7 +501,7 @@ void App::addTrayIcon() {
 }
 
 void App::showMenu(POINT point, IslandPanel& panel) {
-    if (menuOpen_ || choosingColor_) {
+    if (menuOpen_) {
         return;
     }
     HMENU menu = CreatePopupMenu();
@@ -614,6 +589,20 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
     case islandCommandMessage:
         handleCommand(reinterpret_cast<HWND>(lParam), static_cast<IslandCommand>(LOWORD(wParam)), HIWORD(wParam));
         return 0;
+    case islandColorMessage: {
+        if (stopped_ || !open_ || open_->handle() != reinterpret_cast<HWND>(lParam)) {
+            return 0;
+        }
+        auto settings = settings_;
+        const auto target = open_->colorTarget();
+        if (target == IslandColorTarget::Text && (wParam <= 0xffffff || wParam == CLR_INVALID)) {
+            settings.textColor = static_cast<COLORREF>(wParam);
+        } else if (target == IslandColorTarget::Background && wParam <= 0xffffff) {
+            settings.color = static_cast<COLORREF>(wParam);
+        }
+        changeSettings(settings);
+        return 0;
+    }
     case trayMessage: {
         const UINT event = LOWORD(lParam);
         POINT point = trayVersion4_ ? POINT{GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)} : cursorPosition();
@@ -635,7 +624,7 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         }
         return 0;
     case WM_HOTKEY:
-        if (wParam == hotkeyId && !choosingColor_ && !menuOpen_) {
+        if (wParam == hotkeyId && !menuOpen_) {
             if (auto* panel = panelAt(cursorPosition())) {
                 togglePanel(*panel);
             }

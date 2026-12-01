@@ -4,12 +4,28 @@
 #include "settings.h"
 #include "window_manager.h"
 
+#include <array>
+#include <optional>
+
 enum class IslandTab { Windows, Audio };
+enum class IslandSettingsPage { Layout, Appearance, General };
+enum class IslandColorTarget { None, Background, Text };
+
+inline constexpr std::array islandSwatches{
+    defaultIslandColor, RGB(41, 47, 60), RGB(77, 89, 107), RGB(166, 178, 195), RGB(231, 234, 241), RGB(255, 255, 255),
+    RGB(222, 84, 105), RGB(230, 135, 80), RGB(221, 175, 74), RGB(66, 167, 130), RGB(63, 135, 214), RGB(138, 108, 214)
+};
+
+struct IslandSliderTrack {
+    float left;
+    float right;
+};
 
 struct IslandHit {
     enum Kind {
         None, Expand, Collapse, Gear, PanelPin, Tab, Window, Pin, AutoMinimize, ShowMixer, ShowCompact,
-        Quit, Color, Opacity, Size, WindowMode, Language, Volume
+        Quit, SettingsPage, Edge, Alignment, Size, SizePreset, Opacity, Font, Color, PaletteBack, Swatch, ColorChannel,
+        AutomaticTextColor, WindowMode, Language, Volume
     } kind{None};
     int index{-1};
 
@@ -32,6 +48,12 @@ public:
     void setTab(IslandTab tab);
     bool settingsOpen() const { return settingsOpen_; }
     void setSettingsOpen(bool open);
+    void setSettingsPage(IslandSettingsPage page);
+    void setColorTarget(IslandColorTarget target);
+    IslandColorTarget colorTarget() const { return colorTarget_; }
+    COLORREF paletteColor() const;
+    POINT position(const RECT& area, SIZE size) const { return settings_.position(area, size); }
+    bool atBottom() const { return settings_.edge == IslandEdge::Bottom; }
     bool showMixer() const { return settings_.showMixer; }
     bool showCompact() const { return settings_.showCompact; }
     bool iconsOnly() const { return settings_.windowMode == IslandWindowMode::Icons; }
@@ -43,7 +65,7 @@ public:
     void scroll(int direction);
     bool setHover(IslandHit hit);
     IslandHit hitTest(POINT point) const;
-    int sliderValue(IslandHit hit, POINT point) const;
+    std::optional<IslandSliderTrack> sliderTrack(IslandHit hit) const;
 
     bool draw(HWND window, const RECT& workArea, float scale, bool animate);
     void resetAnimation();
@@ -73,6 +95,8 @@ private:
     std::unordered_map<HWND, CachedIcon> icons_;
     IslandSettings settings_;
     IslandTab tab_{IslandTab::Windows};
+    IslandSettingsPage settingsPage_{IslandSettingsPage::Layout};
+    IslandColorTarget colorTarget_{IslandColorTarget::None};
     bool expanded_{};
     bool pinned_{};
     bool settingsOpen_{};

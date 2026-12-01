@@ -25,8 +25,7 @@ constexpr float settingsFooter = 43;
 constexpr float listRowHeight = 52;
 constexpr float iconRowHeight = 63;
 constexpr float audioRowHeight = 55;
-constexpr float wideSettingsHeight = 224;
-constexpr float narrowSettingsHeight = 416;
+constexpr float settingsHeight = 305;
 constexpr float emptyHeight = 67;
 
 struct Box {
@@ -39,6 +38,17 @@ struct Box {
 Color mix(Color a, Color b, float amount) {
     const auto channel = [amount](BYTE first, BYTE second) { return static_cast<BYTE>(std::lerp(first, second, amount)); };
     return {255, channel(a.GetRed(), b.GetRed()), channel(a.GetGreen(), b.GetGreen()), channel(a.GetBlue(), b.GetBlue())};
+}
+
+Color fromColorRef(COLORREF value) {
+    return {255, GetRValue(value), GetGValue(value), GetBValue(value)};
+}
+
+std::wstring colorHex(COLORREF value) {
+    wchar_t hex[8]{};
+    swprintf(hex, std::size(hex), L"#%02X%02X%02X", static_cast<unsigned>(GetRValue(value)),
+             static_cast<unsigned>(GetGValue(value)), static_cast<unsigned>(GetBValue(value)));
+    return hex;
 }
 
 struct Palette {
@@ -109,12 +119,12 @@ void fill(Graphics& graphics, Box box, float radius, Color color) {
     }
 }
 
-void text(Graphics& graphics, std::wstring_view value, Box box, Color color, float size,
+void text(Graphics& graphics, const FontFamily& family, std::wstring_view value, Box box, Color color, float size,
           INT weight, StringAlignment align, bool translucent) {
     if (box.width <= 0 || value.empty()) {
         return;
     }
-    Font font(L"Segoe UI", size, weight, UnitPixel);
+    Font font(&family, size, weight, UnitPixel);
     StringFormat format;
     format.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsLineLimit);
     format.SetTrimming(StringTrimmingEllipsisCharacter);
@@ -379,6 +389,7 @@ bool IslandView::setLevels(const std::vector<AudioLevel>& levels) {
 void IslandView::setExpanded(bool expanded) {
     expanded_ = expanded;
     settingsOpen_ = false;
+    colorTarget_ = IslandColorTarget::None;
     setTab(IslandTab::Windows);
     if (!expanded) {
         pinned_ = false;
@@ -393,9 +404,27 @@ void IslandView::resetAnimation() {
 
 void IslandView::setSettingsOpen(bool open) {
     settingsOpen_ = open;
+    colorTarget_ = IslandColorTarget::None;
     firstRow_ = 0;
     selected_ = -1;
     hover_ = {};
+}
+
+void IslandView::setSettingsPage(IslandSettingsPage page) {
+    settingsPage_ = page;
+    setColorTarget(IslandColorTarget::None);
+}
+
+void IslandView::setColorTarget(IslandColorTarget target) {
+    colorTarget_ = target;
+    hover_ = {};
+}
+
+COLORREF IslandView::paletteColor() const {
+    if (colorTarget_ == IslandColorTarget::Text) {
+        return settings_.textColor == CLR_INVALID ? Palette(settings_).ink.ToCOLORREF() : settings_.textColor;
+    }
+    return settings_.color;
 }
 
 void IslandView::setTab(IslandTab tab) {
@@ -459,13 +488,12 @@ IslandHit IslandView::hitTest(POINT point) const {
     return {};
 }
 
-int IslandView::sliderValue(IslandHit hit, POINT point) const {
+std::optional<IslandSliderTrack> IslandView::sliderTrack(IslandHit hit) const {
     const auto area = std::ranges::find(interactive_, hit, &InteractiveArea::hit);
     if (area == interactive_.end() || area->width <= sliderInset * 2) {
-        return -1;
+        return std::nullopt;
     }
-    const float value = (point.x / scale_ - area->x - sliderInset) / (area->width - sliderInset * 2);
-    return static_cast<int>(std::lround(std::clamp(value, 0.0f, 1.0f) * 100));
+    return IslandSliderTrack{(area->x + sliderInset) * scale_, (area->x + area->width - sliderInset) * scale_};
 }
 
 bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool animate) {
@@ -474,8 +502,9 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const float workWidth = static_cast<float>(workArea.right - workArea.left);
     const float workHeight = static_cast<float>(workArea.bottom - workArea.top);
     const float userScale = dpiScale * settings_.scale();
-    const float settingsLimit = workWidth / userScale >= 548 ? wideSettingsHeight : narrowSettingsHeight;
-    const float scale = std::max(0.25f, std::min(userScale, workHeight / (bodyTop + settingsLimit + settingsFooter + 8)));
+    const float minWidth = settingsOpen_ ? 430.0f : compactWidth;
+    const float scale = std::max(0.25f, std::min({userScale, workHeight / (bodyTop + settingsHeight + settingsFooter + 8),
+                                                  workWidth / (minWidth + 8)}));
     const float availableWidth = std::max(1.0f, workWidth / scale - 8);
     const float nextWidth = std::min(availableWidth, expanded_ ? panelWidth : compactWidth);
     const bool wide = nextWidth >= 540;
@@ -496,7 +525,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const int visibleRows = std::min(count, rowLimit_);
     firstRow_ = std::clamp(firstRow_, 0, std::max(0, count - rowLimit_));
     const float rowsHeight = visibleRows ? visibleRows * itemHeight : emptyHeight;
-    const float bodyHeight = settingsOpen_ ? (wide ? wideSettingsHeight : narrowSettingsHeight) :
+    const float bodyHeight = settingsOpen_ ? settingsHeight :
                              splitMixer ? std::max(85.0f, rowsHeight) : masterHeight + rowsHeight;
     const float nextHeight = expanded_ ? bodyTop + bodyHeight + footer : compactHeight;
 
@@ -520,7 +549,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const bool showExpanded = expanded_ && width_ >= std::min(nextWidth, 260.0f);
 
     SIZE size{std::max(1L, std::lround(width_ * scale)), std::max(1L, std::lround(height_ * scale))};
-    POINT position{workArea.left + (workArea.right - workArea.left - size.cx) / 2, workArea.top};
+    POINT position = settings_.position(workArea, size);
     POINT source{};
     BLENDFUNCTION blending{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     BITMAPINFO info{};
@@ -552,9 +581,16 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         const Color selectedTile = mix(color.tile, color.ink, 0.10f);
         const Color divider = mix(color.base, color.ink, 0.11f);
         const Box content{margin, bodyTop, std::max(1.0f, width_ - 2 * margin), bodyHeight};
+        const FontFamily uiFont(islandFonts.front());
+        const FontFamily chosenFont(islandFonts[settings_.fontIndex]);
+        const FontFamily& islandFont = chosenFont.GetLastStatus() == Ok ? chosenFont : uiFont;
+        const Color islandInk = settings_.textColor == CLR_INVALID ? color.ink : fromColorRef(settings_.textColor);
         const auto drawText = [&](std::wstring_view value, Box box, Color ink, float size,
                                   INT weight = FontStyleRegular, StringAlignment align = StringAlignmentNear) {
-            text(graphics, value, box, ink, size, weight, align, settings_.opacity < 70);
+            if (!settingsOpen_ && settings_.textColor != CLR_INVALID) {
+                ink = islandInk;
+            }
+            text(graphics, settingsOpen_ ? uiFont : islandFont, value, box, ink, size, weight, align, settings_.opacity < 70);
         };
         const auto hit = [this](IslandHit action, Box box) {
             interactive_.push_back({action, box.x, box.y, box.width, box.height});
@@ -587,6 +623,10 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
 
         GraphicsPath shape;
         islandPath(shape, width_, height_);
+        if (atBottom()) {
+            Matrix mirror(1.0f, 0.0f, 0.0f, -1.0f, 0.0f, height_);
+            shape.Transform(&mirror);
+        }
         SolidBrush surface(color.surface);
         graphics.FillPath(&surface, &shape);
         graphics.SetClip(&shape);
@@ -594,17 +634,19 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
 
         if (!showExpanded) {
             const float center = width_ / 2;
-            const Box badge{center - 42, 4, 84, 24};
+            const float hitHeight = std::min(height_, compactHeight);
+            const float top = atBottom() ? height_ - hitHeight : 0;
+            const Box badge{center - 42, top + 4, 84, 24};
             if (hover_.kind == IslandHit::Expand) {
                 fill(graphics, badge, 12, color.hover);
             }
-            stackGlyph(graphics, center - 30, 8, color.secondary);
-            drawText(std::to_wstring(windows.size()), {center - 11, 4, 32, 24}, color.ink, 13,
+            stackGlyph(graphics, center - 30, top + 8, color.secondary);
+            drawText(std::to_wstring(windows.size()), {center - 11, top + 4, 32, 24}, color.ink, 13,
                      FontStyleBold, StringAlignmentCenter);
-            chevron(graphics, center + 28, 16, color.secondary, false);
+            chevron(graphics, center + 28, top + 16, color.secondary, atBottom());
             if (!expanded_) {
                 const float hitWidth = std::min(compactWidth, width_);
-                hit({IslandHit::Expand}, {center - hitWidth / 2, 0, hitWidth, std::min(height_, compactHeight)});
+                hit({IslandHit::Expand}, {center - hitWidth / 2, top, hitWidth, hitHeight});
             }
         } else if (settingsOpen_) {
             gearGlyph(graphics, content.x + 9, 24, color.accent);
@@ -667,7 +709,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             if (hover_.kind == IslandHit::Collapse) {
                 fill(graphics, close, 13, color.hover);
             }
-            chevron(graphics, close.x + close.width / 2, 24, color.secondary, true);
+            chevron(graphics, close.x + close.width / 2, 24, color.secondary, !atBottom());
             hit({IslandHit::Collapse}, close);
             graphics.DrawLine(&rule, content.x, headerHeight, content.right(), headerHeight);
         }
@@ -748,73 +790,159 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 scrollIndicator(rightY);
             }
         } else if (showExpanded && settingsOpen_) {
-            const float laneWidth = wide ? (content.width - 26) / 2 : content.width;
-            const float left = content.x;
-            const float right = wide ? left + laneWidth + 26 : left;
-            const float leftEnd = left + laneWidth;
-            const float rightEnd = right + laneWidth;
-
-            const Box colorButton{left, bodyTop, laneWidth, 34};
-            fill(graphics, colorButton, 13, hover_.kind == IslandHit::Color ? color.hover : color.tile);
-            drawText(strings.color, {left + 12, bodyTop, laneWidth - 107, 34}, color.ink, 13);
-            wchar_t hex[8]{};
-            swprintf(hex, std::size(hex), L"#%02X%02X%02X", GetRValue(settings_.color), GetGValue(settings_.color), GetBValue(settings_.color));
-            fill(graphics, {leftEnd - 91, bodyTop + 9, 17, 16}, 5, color.border);
-            fill(graphics, {leftEnd - 89, bodyTop + 11, 13, 12}, 4, color.base);
-            drawText(hex, {leftEnd - 69, bodyTop, 57, 34}, color.secondary, 12);
-            hit({IslandHit::Color}, colorButton);
-
-            drawText(strings.opacity, {left + 3, bodyTop + 42, laneWidth - 54, 22}, color.ink, 13, FontStyleBold);
-            drawText(std::to_wstring(settings_.opacity) + L"%", {leftEnd - 45, bodyTop + 42, 42, 22},
-                     color.accent, 12, FontStyleBold, StringAlignmentFar);
-            const Box opacity{left, bodyTop + 63, laneWidth, 22};
-            slider(graphics, opacity, (settings_.opacity - minimumOpacity) * 100 / (100 - minimumOpacity),
-                   color, hover_.kind == IslandHit::Opacity);
-            hit({IslandHit::Opacity}, opacity);
-
-            const auto settingsGroup = [&](float x, float y, std::wstring_view label, IslandHit::Kind kind,
-                                           const auto& options, int selected) {
-                drawText(label, {x + 3, y, laneWidth - 6, 22}, color.ink, 13, FontStyleBold);
-                fill(graphics, {x, y + 24, laneWidth, 30}, 15, color.tile);
-                const float segment = (laneWidth - 6) / options.size();
+            const float x = content.x;
+            const float right = content.right();
+            const float formTop = bodyTop + 44;
+            const auto sectionTitle = [&](std::wstring_view label, float y) {
+                drawText(label, {x + 3, y, content.width - 6, 22}, color.ink, 13, FontStyleBold);
+            };
+            const auto segments = [&](IslandHit::Kind kind, float y, const auto& options, int selected) {
+                fill(graphics, {x, y, content.width, 30}, 15, color.tile);
+                const float segment = (content.width - 6) / static_cast<float>(options.size());
                 for (int index = 0; index < static_cast<int>(options.size()); ++index) {
-                    button({kind, index}, {x + 3 + segment * index, y + 27, segment, 24}, options[index], index == selected);
+                    button({kind, index}, {x + 3 + segment * static_cast<float>(index), y + 3, segment, 24},
+                           options[index], index == selected);
                 }
             };
-            settingsGroup(left, bodyTop + 87, strings.size, IslandHit::Size, strings.sizes, static_cast<int>(settings_.size));
-
-            const float displayTop = bodyTop + (wide ? 0 : 145);
-            drawText(strings.windowDisplay, {right + 3, displayTop, laneWidth - 6, 22}, color.ink, 13, FontStyleBold);
-            for (int index = 0; index < 2; ++index) {
-                const float top = displayTop + 24 + index * 33;
-                const bool selected = static_cast<int>(settings_.windowMode) == index;
-                const IslandHit action{IslandHit::WindowMode, index};
-                const Box row{right, top, laneWidth, 29};
-                fill(graphics, row, 12, selected ? selectedTile : hover_ == action ? color.hover : color.tile);
-                drawText(strings.windowModes[index], {right + 10, top, laneWidth - 33, 29},
-                         selected ? color.ink : color.secondary, 12);
-                if (selected) {
-                    drawText(L"✓", {rightEnd - 24, top, 17, 29}, color.accent, 13, FontStyleBold, StringAlignmentCenter);
-                }
-                hit(action, row);
-            }
-            settingsGroup(left, bodyTop + (wide ? 143 : 235), strings.language, IslandHit::Language,
-                          std::array{L"Русский", L"English"}, static_cast<int>(settings_.language));
-
-            const auto toggle = [&](IslandHit action, float top, std::wstring_view label, bool enabled) {
-                const Box row{right, top, laneWidth, 32};
-                fill(graphics, row, 13, hover_ == action ? color.hover : color.tile);
-                drawText(label, {right + 11, top, laneWidth - 61, 32}, color.ink, 13);
-                const float x = rightEnd - 48;
-                fill(graphics, {x, top + 7, 35, 18}, 9, enabled ? color.accent : color.border);
-                fill(graphics, {x + (enabled ? 20.0f : 3.0f), top + 10, 12, 12}, 6, enabled ? color.base : color.ink);
-                hit(action, row);
+            const auto range = [&](IslandHit action, float y, std::wstring_view label, int value, int lower, int upper) {
+                drawText(label, {x + 3, y, content.width - 65, 22}, color.ink, 13, FontStyleBold);
+                drawText(std::to_wstring(value) + L"%", {right - 56, y, 53, 22}, color.accent, 12,
+                         FontStyleBold, StringAlignmentFar);
+                const Box track{x, y + 24, content.width, 24};
+                slider(graphics, track, (value - lower) * 100 / (upper - lower), color, hover_ == action);
+                hit(action, track);
             };
-            toggle({IslandHit::AutoMinimize}, bodyTop + (wide ? 102 : 298), strings.autoMinimize, settings_.autoMinimize);
-            toggle({IslandHit::ShowMixer}, bodyTop + (wide ? 141 : 337), strings.showMixer, settings_.showMixer);
-            toggle({IslandHit::ShowCompact}, bodyTop + (wide ? 180 : 376), strings.showCompact, settings_.showCompact);
-            if (wide) {
-                graphics.DrawLine(&rule, right - 13, bodyTop + 3, right - 13, content.bottom() - 6);
+            const auto preview = [&](float y) {
+                const Box box{x, y, content.width, 27};
+                fill(graphics, box, 11, color.border);
+                fill(graphics, {x + 1, y + 1, content.width - 2, 25}, 10, color.base);
+                text(graphics, islandFont, strings.fontSample, box, islandInk, 15, FontStyleRegular,
+                     StringAlignmentCenter, false);
+            };
+
+            if (colorTarget_ != IslandColorTarget::None) {
+                const bool textPalette = colorTarget_ == IslandColorTarget::Text;
+                const COLORREF selected = paletteColor();
+                const Color swatchColor = fromColorRef(selected);
+                fill(graphics, {x, bodyTop, 76, 30}, 15, color.tile);
+                button({IslandHit::PaletteBack}, {x, bodyTop, 76, 30}, strings.back, false);
+                drawText(textPalette ? strings.textColor : strings.color, {x + 88, bodyTop, content.width - 186, 30},
+                         color.ink, 14, FontStyleBold);
+                fill(graphics, {right - 90, bodyTop + 6, 19, 18}, 5, color.border);
+                fill(graphics, {right - 89, bodyTop + 7, 17, 16}, 4, swatchColor);
+                drawText(colorHex(selected), {right - 66, bodyTop, 64, 30}, color.secondary, 12, FontStyleBold,
+                         StringAlignmentFar);
+
+                constexpr int columns = 6;
+                constexpr float gap = 7;
+                const float swatchWidth = (content.width - (columns - 1) * gap) / columns;
+                for (int index = 0; index < static_cast<int>(islandSwatches.size()); ++index) {
+                    const Box box{x + (swatchWidth + gap) * (index % columns), bodyTop + 47 + 37.0f * (index / columns),
+                                  swatchWidth, 30};
+                    const auto value = islandSwatches[index];
+                    const IslandHit action{IslandHit::Swatch, index};
+                    const bool emphasized = value == selected || hover_ == action;
+                    fill(graphics, box, 9, emphasized ? color.ink : color.border);
+                    const float inset = emphasized ? 2.0f : 1.0f;
+                    fill(graphics, {box.x + inset, box.y + inset, box.width - 2 * inset, box.height - 2 * inset},
+                         7, fromColorRef(value));
+                    hit(action, box);
+                }
+
+                const std::array channels{GetRValue(selected), GetGValue(selected), GetBValue(selected)};
+                const std::array tints{Color(255, 222, 84, 105), Color(255, 66, 167, 130), Color(255, 63, 135, 214)};
+                for (int channel = 0; channel < static_cast<int>(channels.size()); ++channel) {
+                    const float y = bodyTop + 129 + 36.0f * static_cast<float>(channel);
+                    const IslandHit action{IslandHit::ColorChannel, channel};
+                    drawText(strings.colorChannels[channel], {x + 3, y, 80, 28}, color.ink, 13);
+                    drawText(std::to_wstring(channels[channel]), {right - 38, y, 35, 28}, color.secondary, 12,
+                             FontStyleBold, StringAlignmentFar);
+                    const Box track{x + 84, y, content.width - 129, 28};
+                    auto channelPalette = color;
+                    channelPalette.accent = tints[channel];
+                    slider(graphics, track, (channels[channel] * 100 + 127) / 255, channelPalette, hover_ == action);
+                    hit(action, track);
+                }
+                if (textPalette) {
+                    const Box automatic{x, bodyTop + 235, content.width, 28};
+                    fill(graphics, automatic, 14, color.tile);
+                    button({IslandHit::AutomaticTextColor}, automatic, strings.automaticColor, settings_.textColor == CLR_INVALID);
+                }
+                preview(bodyTop + 272);
+            } else {
+                segments(IslandHit::SettingsPage, bodyTop, strings.settingsPages, static_cast<int>(settingsPage_));
+                if (settingsPage_ == IslandSettingsPage::Layout) {
+                    range({IslandHit::Size}, formTop, strings.size, settings_.scalePercent, minimumScale, maximumScale);
+                    std::array<std::wstring, islandScalePresets.size()> sizes;
+                    std::ranges::transform(islandScalePresets, sizes.begin(), [](int value) { return std::to_wstring(value) + L"%"; });
+                    const auto preset = std::ranges::find(islandScalePresets, settings_.scalePercent);
+                    segments(IslandHit::SizePreset, formTop + 53, sizes, static_cast<int>(preset - islandScalePresets.begin()));
+                    sectionTitle(strings.edge, formTop + 96);
+                    segments(IslandHit::Edge, formTop + 120, strings.edges, static_cast<int>(settings_.edge));
+                    sectionTitle(strings.alignment, formTop + 163);
+                    segments(IslandHit::Alignment, formTop + 187, strings.alignments, static_cast<int>(settings_.alignment));
+                } else if (settingsPage_ == IslandSettingsPage::Appearance) {
+                    const auto colorButton = [&](IslandColorTarget target, float y, std::wstring_view label, COLORREF value,
+                                                 std::wstring_view description) {
+                        const IslandHit action{IslandHit::Color, static_cast<int>(target)};
+                        const Box row{x, y, content.width, 34};
+                        fill(graphics, row, 13, hover_ == action ? color.hover : color.tile);
+                        drawText(label, {x + 11, y, content.width - 179, 34}, color.ink, 13);
+                        fill(graphics, {right - 159, y + 8, 19, 18}, 5, color.border);
+                        fill(graphics, {right - 158, y + 9, 17, 16}, 4, fromColorRef(value));
+                        drawText(description, {right - 134, y, 124, 34}, color.secondary, 12, FontStyleRegular,
+                                 StringAlignmentFar);
+                        hit(action, row);
+                    };
+                    colorButton(IslandColorTarget::Background, formTop, strings.color, settings_.color, colorHex(settings_.color));
+                    const auto textDescription = settings_.textColor == CLR_INVALID ? std::wstring(strings.automatic) :
+                                                 colorHex(settings_.textColor);
+                    colorButton(IslandColorTarget::Text, formTop + 39, strings.textColor, islandInk.ToCOLORREF(), textDescription);
+                    range({IslandHit::Opacity}, formTop + 79, strings.opacity, settings_.opacity, minimumOpacity, 100);
+                    sectionTitle(strings.font, formTop + 131);
+                    constexpr int columns = 3;
+                    const float width = (content.width - 12) / columns;
+                    for (int index = 0; index < static_cast<int>(islandFonts.size()); ++index) {
+                        const IslandHit action{IslandHit::Font, index};
+                        const bool selected = index == settings_.fontIndex;
+                        const Box box{x + (width + 6) * (index % columns), formTop + 155 + 33.0f * (index / columns),
+                                      width, 28};
+                        fill(graphics, box, 14, selected ? selectedTile : hover_ == action ? color.hover : color.tile);
+                        const FontFamily option(islandFonts[index]);
+                        text(graphics, option.GetLastStatus() == Ok ? option : uiFont, islandFonts[index], box,
+                             selected ? color.ink : color.secondary, 12, FontStyleBold, StringAlignmentCenter, false);
+                        hit(action, box);
+                    }
+                    preview(formTop + 224);
+                } else {
+                    sectionTitle(strings.appDisplay, formTop);
+                    for (int index = 0; index < static_cast<int>(strings.windowModes.size()); ++index) {
+                        const float y = formTop + 24 + 33.0f * static_cast<float>(index);
+                        const bool selected = static_cast<int>(settings_.windowMode) == index;
+                        const IslandHit action{IslandHit::WindowMode, index};
+                        const Box row{x, y, content.width, 29};
+                        fill(graphics, row, 12, selected ? selectedTile : hover_ == action ? color.hover : color.tile);
+                        drawText(strings.windowModes[index], {x + 10, y, content.width - 35, 29}, color.ink, 12);
+                        if (selected) {
+                            drawText(L"✓", {right - 24, y, 17, 29}, color.accent, 13, FontStyleBold, StringAlignmentCenter);
+                        }
+                        hit(action, row);
+                    }
+                    sectionTitle(strings.language, formTop + 91);
+                    segments(IslandHit::Language, formTop + 113, std::array{L"Русский", L"English"}, static_cast<int>(settings_.language));
+                    const auto toggle = [&](IslandHit action, float y, std::wstring_view label, bool enabled) {
+                        const Box row{x, y, content.width, 30};
+                        fill(graphics, row, 13, hover_ == action ? color.hover : color.tile);
+                        drawText(label, {x + 11, y, content.width - 61, 30}, color.ink, 13);
+                        const float track = right - 48;
+                        fill(graphics, {track, y + 6, 35, 18}, 9, enabled ? color.accent : color.border);
+                        fill(graphics, {track + (enabled ? 20.0f : 3.0f), y + 9, 12, 12}, 6, enabled ? color.base : color.ink);
+                        hit(action, row);
+                    };
+                    toggle({IslandHit::AutoMinimize}, formTop + 153, strings.autoMinimize, settings_.autoMinimize);
+                    toggle({IslandHit::ShowMixer}, formTop + 187, strings.showMixer, settings_.showMixer);
+                    toggle({IslandHit::ShowCompact}, formTop + 221, strings.showCompact, settings_.showCompact);
+                }
             }
             graphics.DrawLine(&rule, content.x, content.bottom(), content.right(), content.bottom());
             button({IslandHit::Quit}, {content.right() - 65, content.bottom() + 3, 61, 26}, strings.quit, false);

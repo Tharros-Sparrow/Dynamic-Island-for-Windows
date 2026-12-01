@@ -4,16 +4,13 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
 constexpr wchar_t panelClass[] = L"AppHelper.WindowIsland";
 constexpr UINT redrawMessage = WM_APP + 1;
 constexpr UINT_PTR animationTimer = 1;
-
-int centerX(const RECT& area) {
-    return area.left + (area.right - area.left) / 2;
-}
 
 TOOLINFOW tooltipInfo(HWND owner) {
     TOOLINFOW item{};
@@ -38,8 +35,9 @@ bool IslandPanel::registerClass(HINSTANCE instance, HICON icon) {
 
 bool IslandPanel::create(HINSTANCE instance, HWND controller, HMONITOR monitor, const MONITORINFO& info) {
     controller_ = controller;
+    const POINT anchor = view_.position(info.rcWork, {1, 1});
     window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                              panelClass, productName, WS_POPUP, centerX(info.rcWork), info.rcWork.top,
+                              panelClass, productName, WS_POPUP, anchor.x, anchor.y,
                               1, 1, nullptr, nullptr, instance, this);
     if (!window_) {
         return false;
@@ -66,21 +64,28 @@ void IslandPanel::setMonitorInfo(HMONITOR monitor, const MONITORINFO& info) {
     monitorArea_ = info.rcMonitor;
     layoutChanged_ = true;
     if (MonitorFromWindow(window_, MONITOR_DEFAULTTONULL) != monitor) {
-        SetWindowPos(window_, nullptr, centerX(workArea_), workArea_.top, 0, 0,
+        const POINT anchor = view_.position(workArea_, {1, 1});
+        SetWindowPos(window_, nullptr, anchor.x, anchor.y, 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
+}
+
+RECT IslandPanel::edgeZone() const {
+    const UINT dpi = std::max(96u, GetDpiForWindow(window_));
+    const SIZE size{std::min<LONG>(MulDiv(200, dpi, 96), workArea_.right - workArea_.left), MulDiv(8, dpi, 96)};
+    const POINT anchor = view_.position(workArea_, size);
+    return {anchor.x, anchor.y, anchor.x + size.cx, anchor.y + size.cy};
 }
 
 bool IslandPanel::inRevealZone(POINT point) const {
     if (!PtInRect(&monitorArea_, point)) {
         return false;
     }
-    const UINT dpi = std::max(96u, GetDpiForWindow(window_));
-    const int center = centerX(workArea_);
-    const int halfWidth = MulDiv(100, dpi, 96);
-    const int depth = MulDiv(8, dpi, 96);
-    if (point.x >= center - halfWidth && point.x < center + halfWidth &&
-        (point.y < monitorArea_.top + depth || (point.y >= workArea_.top && point.y < workArea_.top + depth))) {
+    const RECT zone = edgeZone();
+    const LONG depth = zone.bottom - zone.top;
+    const LONG outerTop = view_.atBottom() ? monitorArea_.bottom - depth : monitorArea_.top;
+    const RECT outerZone{zone.left, outerTop, zone.right, outerTop + depth};
+    if (PtInRect(&zone, point) || PtInRect(&outerZone, point)) {
         return true;
     }
     return !view_.expanded() && IsWindowVisible(window_) && ScreenToClient(window_, &point) &&
@@ -98,10 +103,9 @@ bool IslandPanel::containsPointer(POINT point) const {
     if (PtInRect(&panel, point) || inRevealZone(point)) {
         return true;
     }
-    const int center = centerX(workArea_);
-    const int halfWidth = MulDiv(100, dpi, 96);
-    return PtInRect(&monitorArea_, point) && point.y < panel.top &&
-           point.x >= center - halfWidth && point.x < center + halfWidth;
+    const RECT zone = edgeZone();
+    return PtInRect(&monitorArea_, point) && point.x >= zone.left && point.x < zone.right &&
+           (view_.atBottom() ? point.y >= panel.bottom : point.y < panel.top);
 }
 
 void IslandPanel::update(MonitorWindows windows, bool animate, const IslandSettings& settings) {
@@ -181,6 +185,10 @@ void IslandPanel::command(IslandCommand action, int value) const {
                  reinterpret_cast<LPARAM>(window_));
 }
 
+void IslandPanel::applyColor(COLORREF color) const {
+    SendMessageW(controller_, islandColorMessage, color, reinterpret_cast<LPARAM>(window_));
+}
+
 void IslandPanel::changeTab(IslandTab tab) {
     if (!view_.settingsOpen() && view_.showMixer() && view_.tab() != tab) {
         hideTooltip();
@@ -191,6 +199,11 @@ void IslandPanel::changeTab(IslandTab tab) {
 }
 
 void IslandPanel::beginSliderDrag(IslandHit hit, POINT point) {
+    const auto track = view_.sliderTrack(hit);
+    POINT origin{};
+    if (!track || !ClientToScreen(window_, &origin)) {
+        return;
+    }
     if (hit.kind == IslandHit::Volume) {
         const auto* level = view_.level(hit.index);
         if (!level) {
@@ -199,18 +212,38 @@ void IslandPanel::beginSliderDrag(IslandHit hit, POINT point) {
         volumeTarget_ = level->key;
     }
     drag_ = hit;
+    // Resizing or moving the island during a drag must leave the track under the original pointer path.
+    dragTrack_ = {track->left + static_cast<float>(origin.x), track->right + static_cast<float>(origin.x)};
     dragValue_ = -1;
     SetCapture(window_);
     moveSlider(point);
 }
 
 void IslandPanel::moveSlider(POINT point) {
-    const int value = view_.sliderValue(drag_, point);
-    if (value < 0 || value == dragValue_) {
+    if (!ClientToScreen(window_, &point)) {
+        return;
+    }
+    const float fraction = std::clamp((static_cast<float>(point.x) - dragTrack_.left) / (dragTrack_.right - dragTrack_.left),
+                                      0.0f, 1.0f);
+    const int steps = drag_.kind == IslandHit::ColorChannel ? 255 :
+                      drag_.kind == IslandHit::Size ? maximumScale - minimumScale : 100;
+    const int value = static_cast<int>(std::lround(fraction * static_cast<float>(steps)));
+    if (value == dragValue_) {
         return;
     }
     dragValue_ = value;
-    command(drag_.kind == IslandHit::Opacity ? IslandCommand::Opacity : IslandCommand::Volume, value);
+    switch (drag_.kind) {
+    case IslandHit::Volume: command(IslandCommand::Volume, value); break;
+    case IslandHit::Opacity: command(IslandCommand::Opacity, value); break;
+    case IslandHit::Size: command(IslandCommand::Size, minimumScale + value); break;
+    case IslandHit::ColorChannel: {
+        const int shift = drag_.index * 8;
+        const COLORREF mask = 0xffu << shift;
+        applyColor((view_.paletteColor() & ~mask) | (static_cast<COLORREF>(value) << shift));
+        break;
+    }
+    default: break;
+    }
 }
 
 void IslandPanel::endSliderDrag() {
@@ -326,7 +359,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             hit.kind != IslandHit::Window) {
             SetForegroundWindow(window);
         }
-        if (hit.kind == IslandHit::Opacity || hit.kind == IslandHit::Volume) {
+        if (hit.kind == IslandHit::Opacity || hit.kind == IslandHit::Volume || hit.kind == IslandHit::Size ||
+            hit.kind == IslandHit::ColorChannel) {
             beginSliderDrag(hit, point);
         }
         return 0;
@@ -355,8 +389,24 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         case IslandHit::ShowMixer: command(IslandCommand::ShowMixer); break;
         case IslandHit::ShowCompact: command(IslandCommand::ShowCompact); break;
         case IslandHit::Quit: command(IslandCommand::Quit); break;
-        case IslandHit::Color: command(IslandCommand::Color); break;
-        case IslandHit::Size: command(IslandCommand::Size, hit.index); break;
+        case IslandHit::SettingsPage:
+            view_.setSettingsPage(static_cast<IslandSettingsPage>(hit.index));
+            render();
+            break;
+        case IslandHit::Color:
+            view_.setColorTarget(static_cast<IslandColorTarget>(hit.index));
+            render();
+            break;
+        case IslandHit::PaletteBack:
+            view_.setColorTarget(IslandColorTarget::None);
+            render();
+            break;
+        case IslandHit::Swatch: applyColor(islandSwatches[hit.index]); break;
+        case IslandHit::AutomaticTextColor: applyColor(CLR_INVALID); break;
+        case IslandHit::Edge: command(IslandCommand::Edge, hit.index); break;
+        case IslandHit::Alignment: command(IslandCommand::Alignment, hit.index); break;
+        case IslandHit::SizePreset: command(IslandCommand::Size, islandScalePresets[hit.index]); break;
+        case IslandHit::Font: command(IslandCommand::Font, hit.index); break;
         case IslandHit::WindowMode: command(IslandCommand::WindowMode, hit.index); break;
         case IslandHit::Language: command(IslandCommand::Language, hit.index); break;
         default: break;
@@ -385,7 +435,10 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
     case WM_KEYDOWN:
         if (view_.expanded()) {
             if (wParam == VK_ESCAPE) {
-                if (view_.settingsOpen()) {
+                if (view_.colorTarget() != IslandColorTarget::None) {
+                    view_.setColorTarget(IslandColorTarget::None);
+                    render();
+                } else if (view_.settingsOpen()) {
                     showSettings(false);
                 } else {
                     command(IslandCommand::Close);

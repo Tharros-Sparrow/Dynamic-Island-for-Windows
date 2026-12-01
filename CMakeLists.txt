@@ -20,7 +20,7 @@ target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00
 )
-target_link_libraries(${PROJECT_NAME} PRIVATE user32 gdi32 gdiplus dwmapi shell32 ole32 uuid comctl32 comdlg32)
+target_link_libraries(${PROJECT_NAME} PRIVATE user32 gdi32 gdiplus dwmapi shell32 ole32 uuid comctl32)
 
 if(MSVC)
     set_property(TARGET ${PROJECT_NAME} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

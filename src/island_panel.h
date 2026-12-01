@@ -3,10 +3,11 @@
 #include "island_view.h"
 
 constexpr UINT islandCommandMessage = WM_APP + 4;
+constexpr UINT islandColorMessage = WM_APP + 5;
 
 enum class IslandCommand : WORD {
     Open, Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
-    Color, Opacity, Size, WindowMode, Language, Volume
+    Opacity, Size, Edge, Alignment, Font, WindowMode, Language, Volume
 };
 
 class IslandPanel {
@@ -17,6 +18,8 @@ public:
 
     HWND handle() const { return window_; }
     bool pinned() const { return view_.pinned(); }
+    bool settingsOpen() const { return view_.settingsOpen(); }
+    IslandColorTarget colorTarget() const { return view_.colorTarget(); }
     const WindowEntry* entry(int index) const { return view_.entry(index); }
     bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
     bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }
@@ -35,8 +38,10 @@ public:
 private:
     static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    RECT edgeZone() const;
     void render();
     void command(IslandCommand action, int value = 0) const;
+    void applyColor(COLORREF color) const;
     void changeTab(IslandTab tab);
     void beginSliderDrag(IslandHit hit, POINT point);
     void moveSlider(POINT point);
@@ -50,6 +55,7 @@ private:
     std::wstring tooltipText_;
     std::wstring volumeTarget_;
     IslandHit drag_;
+    IslandSliderTrack dragTrack_{};
     int dragValue_{-1};
     RECT workArea_{};
     RECT monitorArea_{};

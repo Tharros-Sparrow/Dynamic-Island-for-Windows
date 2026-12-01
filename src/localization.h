@@ -16,10 +16,21 @@ struct InterfaceText {
     const wchar_t* pinPanel;
     const wchar_t* unpinPanel;
     const wchar_t* color;
+    const wchar_t* textColor;
     const wchar_t* opacity;
     const wchar_t* size;
-    std::array<const wchar_t*, 3> sizes;
-    const wchar_t* windowDisplay;
+    std::array<const wchar_t*, 3> settingsPages;
+    const wchar_t* edge;
+    std::array<const wchar_t*, 2> edges;
+    const wchar_t* alignment;
+    std::array<const wchar_t*, 3> alignments;
+    const wchar_t* font;
+    const wchar_t* fontSample;
+    const wchar_t* back;
+    const wchar_t* automatic;
+    const wchar_t* automaticColor;
+    std::array<const wchar_t*, 3> colorChannels;
+    const wchar_t* appDisplay;
     std::array<const wchar_t*, 2> windowModes;
     const wchar_t* language;
     const wchar_t* autoMinimize;
@@ -41,8 +52,12 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Звук", L"Настройки", L"Открыть остров", L"Выход",
         L"Свёрнутые", L"Свёрнутых окон нет",
         L"Оставить окно открытым", L"Снять закрепление", L"Закрепить панель", L"Открепить панель",
-        L"Цвет окна", L"Непрозрачность фона",
-        L"Размер острова", {L"Малый", L"Средний", L"Большой"}, L"Отображение окон",
+        L"Цвет фона", L"Цвет текста", L"Непрозрачность фона", L"Размер острова",
+        {L"Размер и положение", L"Оформление", L"Общие"},
+        L"Край экрана", {L"Сверху", L"Снизу"},
+        L"Выравнивание", {L"Слева", L"По центру", L"Справа"},
+        L"Шрифт", L"Пример текста", L"Назад", L"Авто", L"Автоматический цвет",
+        {L"Красный", L"Зелёный", L"Синий"}, L"Отображение приложений",
         {L"Название и иконка приложения", L"Только иконка приложения"},
         L"Язык", L"Автосворачивание окон", L"Показывать микшер", L"Компактный режим", L"Устройство вывода звука недоступно",
         L"Нет приложений со звуком", L"Общая громкость", L"Системные звуки", L"Приложение ", L"Аудиосеанс",
@@ -52,8 +67,11 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Sound", L"Settings", L"Open island", L"Exit",
         L"Minimized", L"No minimized windows",
         L"Keep window open", L"Unpin window", L"Pin panel open", L"Unpin panel",
-        L"Window color", L"Background opacity",
-        L"Island size", {L"Small", L"Medium", L"Large"}, L"Window display",
+        L"Background color", L"Text color", L"Background opacity", L"Island size",
+        {L"Size and position", L"Appearance", L"General"},
+        L"Screen edge", {L"Top", L"Bottom"}, L"Alignment", {L"Left", L"Center", L"Right"},
+        L"Font", L"Text preview", L"Back", L"Auto", L"Automatic color",
+        {L"Red", L"Green", L"Blue"}, L"App display",
         {L"Application name and icon", L"Application icon only"},
         L"Language", L"Auto-minimize windows", L"Show volume mixer", L"Compact mode", L"No audio output available",
         L"No apps with audio", L"Master volume", L"System sounds", L"Application ", L"Audio session",

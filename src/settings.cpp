@@ -25,12 +25,12 @@ std::filesystem::path settingsPath() {
 
 } // namespace
 
-float IslandSettings::scale() const {
-    switch (size) {
-    case IslandSize::Small: return 0.85f;
-    case IslandSize::Large: return 1.20f;
-    default: return 1.0f;
-    }
+POINT IslandSettings::position(const RECT& area, SIZE size) const {
+    const LONG spareWidth = std::max(0L, area.right - area.left - size.cx);
+    const LONG spareHeight = std::max(0L, area.bottom - area.top - size.cy);
+    const LONG x = alignment == IslandAlignment::Left ? 0 :
+                   alignment == IslandAlignment::Right ? spareWidth : spareWidth / 2;
+    return {area.left + x, area.top + (edge == IslandEdge::Bottom ? spareHeight : 0)};
 }
 
 IslandSettings IslandSettings::load() {
@@ -43,7 +43,19 @@ IslandSettings IslandSettings::load() {
         }
         result.opacity = std::clamp<int>(GetPrivateProfileIntW(section, L"Opacity", result.opacity, path.c_str()),
                                          minimumOpacity, 100);
-        result.size = static_cast<IslandSize>(std::clamp<int>(GetPrivateProfileIntW(section, L"Size", 1, path.c_str()), 0, 2));
+        const auto legacySize = std::clamp<int>(GetPrivateProfileIntW(section, L"Size", 1, path.c_str()),
+                                               0, static_cast<int>(islandScalePresets.size()) - 1);
+        result.scalePercent = std::clamp<int>(GetPrivateProfileIntW(section, L"ScalePercent", islandScalePresets[legacySize], path.c_str()),
+                                               minimumScale, maximumScale);
+        const auto textColor = GetPrivateProfileIntW(section, L"TextColor", -1, path.c_str());
+        result.textColor = textColor <= 0xffffff ? textColor : CLR_INVALID;
+        result.fontIndex = std::clamp<int>(GetPrivateProfileIntW(section, L"Font", 0, path.c_str()),
+                                            0, static_cast<int>(islandFonts.size()) - 1);
+        result.edge = GetPrivateProfileIntW(section, L"Edge", 0, path.c_str()) == 1 ? IslandEdge::Bottom : IslandEdge::Top;
+        const auto alignment = GetPrivateProfileIntW(section, L"Alignment", 1, path.c_str());
+        if (alignment <= static_cast<UINT>(IslandAlignment::Right)) {
+            result.alignment = static_cast<IslandAlignment>(alignment);
+        }
         result.windowMode = GetPrivateProfileIntW(section, L"IconsOnly", 0, path.c_str()) ? IslandWindowMode::Icons : IslandWindowMode::List;
         result.autoMinimize = GetPrivateProfileIntW(section, L"AutoMinimize", result.autoMinimize, path.c_str()) != 0;
         result.showMixer = GetPrivateProfileIntW(section, L"ShowMixer", 1, path.c_str()) != 0;
@@ -64,7 +76,11 @@ void IslandSettings::save() const {
         WritePrivateProfileStringW(section, L"ColorVersion", L"1", path.c_str());
         WritePrivateProfileStringW(section, L"Color", std::to_wstring(color).c_str(), path.c_str());
         WritePrivateProfileStringW(section, L"Opacity", std::to_wstring(opacity).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"Size", std::to_wstring(static_cast<int>(size)).c_str(), path.c_str());
+        WritePrivateProfileStringW(section, L"ScalePercent", std::to_wstring(scalePercent).c_str(), path.c_str());
+        WritePrivateProfileStringW(section, L"TextColor", std::to_wstring(static_cast<int>(textColor)).c_str(), path.c_str());
+        WritePrivateProfileStringW(section, L"Font", std::to_wstring(fontIndex).c_str(), path.c_str());
+        WritePrivateProfileStringW(section, L"Edge", std::to_wstring(static_cast<int>(edge)).c_str(), path.c_str());
+        WritePrivateProfileStringW(section, L"Alignment", std::to_wstring(static_cast<int>(alignment)).c_str(), path.c_str());
         WritePrivateProfileStringW(section, L"IconsOnly", windowMode == IslandWindowMode::Icons ? L"1" : L"0", path.c_str());
         WritePrivateProfileStringW(section, L"AutoMinimize", autoMinimize ? L"1" : L"0", path.c_str());
         WritePrivateProfileStringW(section, L"ShowMixer", showMixer ? L"1" : L"0", path.c_str());
