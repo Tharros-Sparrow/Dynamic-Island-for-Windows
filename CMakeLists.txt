@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
-project(Dynamic-Island-for-Windows LANGUAGES CXX)
+project(Dynamic-Island-for-Windows VERSION 0.3.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Dynamic-Island-for-Windows requires Windows.")
 endif()
 
 enable_language(RC)
+
+configure_file(src/app.rc.in app.rc @ONLY)
+configure_file(src/app.manifest app.manifest COPYONLY)
 
 add_executable(${PROJECT_NAME} WIN32
     src/main.cpp
@@ -15,7 +18,7 @@ add_executable(${PROJECT_NAME} WIN32
     src/media_player.cpp
     src/settings.cpp
     src/window_manager.cpp
-    src/app.rc
+    "${CMAKE_CURRENT_BINARY_DIR}/app.rc"
 )
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
