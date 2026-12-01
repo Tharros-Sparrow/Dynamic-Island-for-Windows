@@ -7,7 +7,8 @@ constexpr UINT islandColorMessage = WM_APP + 5;
 
 enum class IslandCommand : WORD {
     Open, Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
-    Opacity, Size, Edge, Alignment, Font, Theme, WindowMode, Language, Volume
+    Opacity, Size, Edge, Alignment, Font, Theme, WindowMode, Language, Volume,
+    MediaPrevious, MediaPlayPause, MediaNext, MediaSeek
 };
 
 class IslandPanel {
@@ -22,6 +23,9 @@ public:
     IslandSettingsDetail settingsDetail() const { return view_.settingsDetail(); }
     const WindowEntry* entry(int index) const { return view_.entry(index); }
     bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
+    const MediaTrack* openMediaTrack() const {
+        return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Media ? view_.media() : nullptr;
+    }
     bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }
     bool draggingSlider() const { return drag_.kind != IslandHit::None; }
     bool canRevealOnHover() const { return !fullScreen_; }
@@ -32,6 +36,7 @@ public:
     void update(MonitorWindows windows, bool animate, const IslandSettings& settings);
     void setSettings(const IslandSettings& settings);
     void setLevels(const std::vector<AudioLevel>& levels);
+    void setMedia(std::shared_ptr<const MediaTrack> track);
     void setExpanded(bool expanded);
     void showSettings(bool open);
 
@@ -45,7 +50,7 @@ private:
     void changeTab(IslandTab tab);
     void beginSliderDrag(IslandHit hit, POINT point);
     void moveSlider(POINT point);
-    void endSliderDrag();
+    void endSliderDrag(bool releaseCapture = true);
     void showTooltip(std::wstring_view label, POINT position);
     void hideTooltip();
 

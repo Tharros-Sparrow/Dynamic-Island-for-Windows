@@ -112,6 +112,7 @@ private:
     WindowManager windows_;
     IslandSettings settings_{IslandSettings::load()};
     AudioMixer mixer_;
+    MediaPlayer media_;
 };
 
 App::~App() {
@@ -244,10 +245,12 @@ void App::refresh() {
                          (!open_ || (open_->pinned() && applicationActive)) && !menuOpen_ &&
                          !returning_ && now >= stableAfter_;
     windows_.refresh(foreground, snapshot, collect, returning_);
+    const auto track = media_.track();
     for (auto& [monitor, display] : snapshot) {
         auto& screen = screens_.at(monitor);
         screen.visibleWindow = display.visibleWindow;
         screen.panel->update(std::move(display), animate_, settings_);
+        screen.panel->setMedia(track);
     }
     refreshMixer();
 }
@@ -429,6 +432,19 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         break;
     case IslandCommand::TabChanged:
         refreshMixer(true);
+        break;
+    case IslandCommand::MediaPrevious:
+    case IslandCommand::MediaPlayPause:
+    case IslandCommand::MediaNext:
+    case IslandCommand::MediaSeek:
+        if (open_ == &panel) {
+            if (const auto* track = panel.openMediaTrack()) {
+                const auto mediaAction = action == IslandCommand::MediaPrevious ? MediaCommand::Previous :
+                                         action == IslandCommand::MediaNext ? MediaCommand::Next :
+                                         action == IslandCommand::MediaSeek ? MediaCommand::Seek : MediaCommand::PlayPause;
+                media_.control(mediaAction, track->revision, index);
+            }
+        }
         break;
     case IslandCommand::Opacity:
     case IslandCommand::Size:

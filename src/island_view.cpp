@@ -168,6 +168,74 @@ void speakerGlyph(Graphics& graphics, float x, float y, Color color) {
     graphics.DrawArc(&wave, x + 6, y + 3, 8.0f, 9.0f, -61, 122);
 }
 
+void musicGlyph(Graphics& graphics, float x, float y, float scale, Color color) {
+    Pen pen(color, 1.65f * scale);
+    pen.SetLineJoin(LineJoinRound);
+    const PointF stem[]{{x + 5 * scale, y + 11 * scale}, {x + 5 * scale, y - 10 * scale},
+                        {x + 12 * scale, y - 7 * scale}, {x + 12 * scale, y - 4 * scale}};
+    graphics.DrawLines(&pen, stem, static_cast<INT>(std::size(stem)));
+    SolidBrush brush(color);
+    graphics.FillEllipse(&brush, x - 5 * scale, y + 5 * scale, 11 * scale, 7 * scale);
+}
+
+void transportGlyph(Graphics& graphics, float x, float y, IslandHit::Kind action, bool playing, Color color) {
+    if (action == IslandHit::MediaPlayPause && playing) {
+        fill(graphics, {x - 6, y - 8, 4, 16}, 1.3f, color);
+        fill(graphics, {x + 2, y - 8, 4, 16}, 1.3f, color);
+        return;
+    }
+    const float direction = action == IslandHit::MediaPrevious ? -1.0f : 1.0f;
+    const bool skip = action != IslandHit::MediaPlayPause;
+    if (skip) {
+        fill(graphics, {x + direction * 7 - 1.5f, y - 6.5f, 3, 13}, 1.1f, color);
+        x -= direction * 2;
+    } else {
+        x += 2;
+    }
+    const float halfHeight = skip ? 6.0f : 8.0f;
+    const PointF points[]{{x - direction * 5, y - halfHeight}, {x + direction * 6, y},
+                          {x - direction * 5, y + halfHeight}};
+    SolidBrush brush(color);
+    graphics.FillPolygon(&brush, points, static_cast<INT>(std::size(points)));
+}
+
+std::wstring mediaTime(std::int64_t milliseconds) {
+    const auto seconds = milliseconds / 1000;
+    const auto minutes = seconds / 60;
+    wchar_t result[32]{};
+    if (minutes >= 60) {
+        swprintf(result, std::size(result), L"%lld:%02lld:%02lld", minutes / 60, minutes % 60, seconds % 60);
+    } else {
+        swprintf(result, std::size(result), L"%lld:%02lld", minutes, seconds % 60);
+    }
+    return result;
+}
+
+std::shared_ptr<Bitmap> decodeCover(const std::vector<std::uint8_t>& bytes) {
+    if (bytes.empty()) return {};
+    IStream* raw{};
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &raw))) return {};
+    const auto release = [](IStream* stream) { stream->Release(); };
+    const std::unique_ptr<IStream, decltype(release)> stream(raw, release);
+    ULONG written{};
+    const auto size = static_cast<ULONG>(bytes.size());
+    if (FAILED(stream->Write(bytes.data(), size, &written)) || written != size ||
+        FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr))) return {};
+
+    Bitmap source(stream.get());
+    const auto width = static_cast<INT>(source.GetWidth());
+    const auto height = static_cast<INT>(source.GetHeight());
+    if (source.GetLastStatus() != Ok || width <= 0 || height <= 0 || width > 4096 || height > 4096) return {};
+    constexpr int extent = 160;
+    auto cover = std::make_shared<Bitmap>(extent, extent, PixelFormat32bppPARGB);
+    Graphics graphics(cover.get());
+    graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    const int square = std::min(width, height);
+    if (graphics.DrawImage(&source, Rect(0, 0, extent, extent), (width - square) / 2, (height - square) / 2,
+                           square, square, UnitPixel) != Ok) return {};
+    return cover;
+}
+
 void chevron(Graphics& graphics, float x, float y, Color color, bool up) {
     Pen pen(color, 1.65f);
     pen.SetLineJoin(LineJoinRound);
@@ -393,6 +461,16 @@ bool IslandView::setLevels(const std::vector<AudioLevel>& levels) {
     return true;
 }
 
+bool IslandView::setMedia(std::shared_ptr<const MediaTrack> track) {
+    if (media_ == track) return false;
+    media_ = std::move(track);
+    if (!media_ || media_->cover != coverBytes_) {
+        coverBitmap_.reset();
+        coverBytes_.reset();
+    }
+    return true;
+}
+
 void IslandView::setExpanded(bool expanded) {
     expanded_ = expanded;
     settingsOpen_ = false;
@@ -480,6 +558,7 @@ const AudioLevel* IslandView::level(int index) const {
 }
 
 int IslandView::rowCount() const {
+    if (tab_ == IslandTab::Media) return 0;
     if (tab_ == IslandTab::Audio) {
         return std::max(0, static_cast<int>(levels_.size()) - 1);
     }
@@ -498,7 +577,7 @@ void IslandView::moveSelection(int x, int y) {
 }
 
 void IslandView::scroll(int direction) {
-    if (!settingsOpen_) {
+    if (!settingsOpen_ && tab_ != IslandTab::Media) {
         firstRow_ = std::clamp(firstRow_ + direction, 0, std::max(0, rowCount() - rowLimit_));
         selected_ = -1;
     }
@@ -539,7 +618,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const float workWidth = static_cast<float>(workArea.right - workArea.left);
     const float workHeight = static_cast<float>(workArea.bottom - workArea.top);
     const float userScale = dpiScale * settings_.scale();
-    const float minWidth = settingsOpen_ ? 430.0f : compactWidth;
+    const float minWidth = settingsOpen_ ? 430.0f : expanded_ ? 350.0f : compactWidth;
     const float scale = std::max(0.25f, std::min({userScale, workHeight / (bodyTop + settingsHeight + settingsFooter + 8),
                                                   workWidth / (minWidth + 8)}));
     const float availableWidth = std::max(1.0f, workWidth / scale - 8);
@@ -547,7 +626,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const bool wide = nextWidth >= 540;
     const float margin = wide ? 38.0f : 28.0f;
     const bool audio = !settingsOpen_ && tab_ == IslandTab::Audio;
-    const bool windowList = !settingsOpen_ && !audio;
+    const bool media = !settingsOpen_ && tab_ == IslandTab::Media;
+    const bool windowList = !settingsOpen_ && tab_ == IslandTab::Windows;
     const bool grid = windowList && iconsOnly();
     const bool splitMixer = audio && wide && !levels_.empty();
     const float itemHeight = grid ? iconRowHeight : audio ? audioRowHeight : listRowHeight;
@@ -563,6 +643,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     firstRow_ = std::clamp(firstRow_, 0, std::max(0, count - rowLimit_));
     const float rowsHeight = visibleRows ? visibleRows * itemHeight : emptyHeight;
     const float bodyHeight = settingsOpen_ ? settingsBodyHeight() :
+                             media ? (media_ ? (media_->duration > 0 ? 168.0f : 141.0f) : emptyHeight) :
                              splitMixer ? std::max(85.0f, rowsHeight) : masterHeight + rowsHeight;
     const float nextHeight = expanded_ ? bodyTop + bodyHeight + footer : compactHeight;
 
@@ -682,6 +763,9 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             drawText(std::to_wstring(windows.size()), {center - 11, top + 4, 32, 24}, color.ink, 13,
                      FontStyleBold, StringAlignmentCenter);
             chevron(graphics, center + 28, top + 16, color.secondary, atBottom());
+            if (media_ && media_->playing) {
+                musicGlyph(graphics, center + 42, top + 15, 0.53f, color.accent);
+            }
             if (!expanded_) {
                 const float hitWidth = std::min(compactWidth, width_);
                 hit({IslandHit::Expand}, {center - hitWidth / 2, top, hitWidth, hitHeight});
@@ -691,14 +775,16 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             drawText(strings.settings, {content.x + 24, 8, content.width - 122, 30}, color.ink, 14, FontStyleBold);
         } else {
             const std::array actions{IslandHit{IslandHit::Tab, static_cast<int>(IslandTab::Windows)},
-                                     IslandHit{IslandHit::Tab, static_cast<int>(IslandTab::Audio)}};
-            const std::array labels{strings.minimized, strings.sound};
-            const std::array chipWidths{158.0f, 86.0f};
-            const std::array iconCutoffs{138.0f, 71.0f};
-            const float naturalWidth = settings_.showMixer ? 249.0f : 158.0f;
-            const float fit = std::clamp((content.width - 100) / naturalWidth, 0.0f, 1.0f);
+                                     IslandHit{IslandHit::Tab, static_cast<int>(IslandTab::Audio)},
+                                     IslandHit{IslandHit::Tab, static_cast<int>(IslandTab::Media)}};
+            const std::array labels{strings.minimized, strings.sound, strings.media};
+            const std::array chipWidths{158.0f, 86.0f, 96.0f};
+            const std::array iconCutoffs{138.0f, 71.0f, 76.0f};
+            const float naturalWidth = settings_.showMixer ? 350.0f : 259.0f;
+            const float fit = std::clamp((content.width - 104) / naturalWidth, 0.0f, 1.0f);
             float x = content.x;
-            for (int index = 0; index < (settings_.showMixer ? 2 : 1); ++index) {
+            for (std::size_t index = 0; index < actions.size(); ++index) {
+                if (index == 1 && !settings_.showMixer) continue;
                 const bool selected = actions[index].index == static_cast<int>(tab_);
                 const Box chip{x, 9, chipWidths[index] * fit, 29};
                 const bool icons = chip.width >= iconCutoffs[index];
@@ -710,22 +796,23 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 if (icons) {
                     if (index == 1) {
                         speakerGlyph(graphics, chip.x + 11, 16, ink);
-                    } else {
+                    } else if (index == 0) {
                         stackGlyph(graphics, chip.x + 9, 16, ink);
+                    } else {
+                        musicGlyph(graphics, chip.x + 14, 23, 0.61f, media_ && media_->playing ? color.accent : ink);
                     }
                 }
-                const float labelX = chip.x + (icons ? 31 : 8);
-                drawText(labels[index], {labelX, chip.y, chip.right() - labelX - (showCount ? 27 : 5), chip.height},
-                         ink, 13, FontStyleBold);
+                const bool centered = !icons && !showCount;
+                const float labelX = chip.x + (icons ? 31 : 2);
+                drawText(labels[index], {labelX, chip.y, chip.right() - labelX - (showCount ? 27 : 2), chip.height},
+                         ink, centered ? 12.0f : 13.0f, FontStyleBold, centered ? StringAlignmentCenter : StringAlignmentNear);
                 if (showCount) {
                     const Color counter = settings_.autoMinimize ? color.secondary : color.amber;
                     drawText(std::to_wstring(minimized_.size()), {chip.right() - 26, chip.y, 22, chip.height},
                              counter, 11, FontStyleBold, StringAlignmentCenter);
                 }
-                if (settings_.showMixer) {
-                    hit(actions[index], chip);
-                }
-                x = chip.right() + 5;
+                hit(actions[index], chip);
+                x = chip.right() + 5 * fit;
             }
         }
 
@@ -826,6 +913,86 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                              color.secondary, 13, FontStyleRegular, StringAlignmentCenter);
                 }
                 scrollIndicator(rightY);
+            }
+        } else if (showExpanded && media) {
+            if (!media_) {
+                drawText(strings.noMedia, content, color.secondary, 13, FontStyleRegular, StringAlignmentCenter);
+            } else {
+                const auto& track = *media_;
+                const float center = content.x + content.width / 2;
+                const float width = std::min(content.width, 436.0f);
+                const Box card{center - width / 2, content.y + 3, width, content.height - 3};
+                fill(graphics, card, 19, color.tile);
+                const Box cover{card.x + 14, card.y + 12, 62, 62};
+                fill(graphics, cover, 12, color.hover);
+                if (track.cover && track.cover != coverBytes_) {
+                    coverBytes_ = track.cover;
+                    coverBitmap_ = decodeCover(*coverBytes_);
+                }
+                if (coverBitmap_) {
+                    const auto state = graphics.Save();
+                    GraphicsPath round;
+                    roundedPath(round, cover, 12);
+                    graphics.SetClip(&round, CombineModeIntersect);
+                    graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+                    graphics.DrawImage(coverBitmap_.get(), cover.rect());
+                    graphics.Restore(state);
+                } else {
+                    musicGlyph(graphics, cover.x + 27, cover.y + 30, 1.14f, color.accent);
+                }
+
+                const float labelX = cover.right() + 13;
+                const float labelWidth = card.right() - labelX - 15;
+                const std::wstring_view title = track.title.empty() ? std::wstring_view(strings.untitledTrack) : std::wstring_view(track.title);
+                const float titleY = cover.y + (track.artist.empty() ? 16.0f : 5.0f);
+                drawText(title, {labelX, titleY, labelWidth, 29}, color.ink, 17, FontStyleBold);
+                drawText(track.artist, {labelX, titleY + 27, labelWidth, 24}, color.secondary, 13);
+
+                if (track.duration > 0) {
+                    const float fraction = mediaSeekPreview_ ? static_cast<float>(*mediaSeekPreview_) / mediaSeekSteps :
+                        static_cast<float>(static_cast<double>(track.position) / static_cast<double>(track.duration));
+                    const auto elapsed = mediaSeekPreview_ ?
+                        static_cast<std::int64_t>(static_cast<double>(track.duration) * fraction) : track.position;
+                    const float timeWidth = track.duration >= 3600000 ? 59.0f : 44.0f;
+                    const float timeY = cover.bottom() + 7;
+                    drawText(mediaTime(elapsed), {card.x + 14, timeY, timeWidth, 23}, color.secondary, 11);
+                    drawText(mediaTime(track.duration), {card.right() - 14 - timeWidth, timeY, timeWidth, 23},
+                             color.secondary, 11, FontStyleRegular, StringAlignmentFar);
+
+                    const IslandHit seek{IslandHit::MediaSeek};
+                    const Box trackBox{card.x + 10 + timeWidth, timeY, card.width - 2 * (10 + timeWidth), 23};
+                    const float start = trackBox.x + sliderInset;
+                    const float length = trackBox.width - 2 * sliderInset;
+                    const float middle = trackBox.y + trackBox.height / 2;
+                    const float value = length * fraction;
+                    fill(graphics, {start, middle - 2.5f, length, 5}, 2.5f, color.border);
+                    fill(graphics, {start, middle - 2.5f, value, 5}, 2.5f, color.accent);
+                    if (track.canSeek) {
+                        hit(seek, trackBox);
+                        if (hover_ == seek || mediaSeekPreview_) {
+                            SolidBrush brush(color.accent);
+                            graphics.FillEllipse(&brush, start + value - 5, middle - 5, 10.0f, 10.0f);
+                        }
+                    }
+                }
+
+                const float controlsY = card.bottom() - 33;
+                const auto transport = [&](IslandHit::Kind kind, float x, bool enabled) {
+                    const bool primary = kind == IslandHit::MediaPlayPause;
+                    const float diameter = primary ? 40.0f : 34.0f;
+                    const Box box{x - diameter / 2, controlsY - diameter / 2, diameter, diameter};
+                    const IslandHit action{kind};
+                    const bool hovered = enabled && hover_ == action;
+                    if (primary || hovered) {
+                        fill(graphics, box, diameter / 2, hovered ? color.border : color.hover);
+                    }
+                    transportGlyph(graphics, x, controlsY, kind, track.playing,
+                                   enabled ? (primary ? color.accent : color.ink) : color.border);
+                    if (enabled) hit(action, box);
+                };
+                transport(IslandHit::MediaPrevious, center - 60, track.canPrevious);
+                transport(IslandHit::MediaPlayPause, center, track.canPlayPause);
+                transport(IslandHit::MediaNext, center + 60, track.canNext);
             }
         } else if (showExpanded && settingsOpen_) {
             const float x = content.x;

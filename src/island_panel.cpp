@@ -137,6 +137,23 @@ void IslandPanel::setLevels(const std::vector<AudioLevel>& levels) {
     }
 }
 
+void IslandPanel::setMedia(std::shared_ptr<const MediaTrack> track) {
+    const auto* previous = view_.media();
+    const auto revision = previous ? previous->revision : 0;
+    const bool playing = previous && previous->playing;
+    if (!view_.setMedia(std::move(track))) return;
+    const auto* current = view_.media();
+    const bool playingChanged = playing != (current && current->playing);
+    const bool trackChanged = revision != (current ? current->revision : 0);
+    if (drag_.kind == IslandHit::MediaSeek && (trackChanged || !current || !current->canSeek)) {
+        endSliderDrag();
+    }
+    if (view_.settingsOpen()) return;
+    const bool mediaTab = view_.expanded() && view_.tab() == IslandTab::Media;
+    if (mediaTab && (trackChanged || playingChanged)) hideTooltip();
+    if (mediaTab || playingChanged) render();
+}
+
 void IslandPanel::setExpanded(bool expanded) {
     endSliderDrag();
     hideTooltip();
@@ -146,6 +163,7 @@ void IslandPanel::setExpanded(bool expanded) {
 
 void IslandPanel::showSettings(bool open) {
     if (view_.expanded() && view_.settingsOpen() != open) {
+        endSliderDrag();
         hideTooltip();
         view_.setSettingsOpen(open);
         command(IslandCommand::TabChanged);
@@ -190,7 +208,8 @@ void IslandPanel::applyColor(COLORREF color) const {
 }
 
 void IslandPanel::changeTab(IslandTab tab) {
-    if (!view_.settingsOpen() && view_.showMixer() && view_.tab() != tab) {
+    if (!view_.settingsOpen() && (tab != IslandTab::Audio || view_.showMixer()) && view_.tab() != tab) {
+        endSliderDrag();
         hideTooltip();
         view_.setTab(tab);
         command(IslandCommand::TabChanged);
@@ -226,6 +245,7 @@ void IslandPanel::moveSlider(POINT point) {
     const float fraction = std::clamp((static_cast<float>(point.x) - dragTrack_.left) / (dragTrack_.right - dragTrack_.left),
                                       0.0f, 1.0f);
     const int steps = drag_.kind == IslandHit::ColorChannel ? 255 :
+                      drag_.kind == IslandHit::MediaSeek ? mediaSeekSteps :
                       drag_.kind == IslandHit::Size ? maximumScale - minimumScale : 100;
     const int value = static_cast<int>(std::lround(fraction * static_cast<float>(steps)));
     if (value == dragValue_) {
@@ -234,6 +254,10 @@ void IslandPanel::moveSlider(POINT point) {
     dragValue_ = value;
     switch (drag_.kind) {
     case IslandHit::Volume: command(IslandCommand::Volume, value); break;
+    case IslandHit::MediaSeek:
+        view_.setMediaSeekPreview(value);
+        render();
+        break;
     case IslandHit::Opacity: command(IslandCommand::Opacity, value); break;
     case IslandHit::Size: command(IslandCommand::Size, minimumScale + value); break;
     case IslandHit::ColorChannel: {
@@ -246,10 +270,15 @@ void IslandPanel::moveSlider(POINT point) {
     }
 }
 
-void IslandPanel::endSliderDrag() {
+void IslandPanel::endSliderDrag(bool releaseCapture) {
+    const bool seek = drag_.kind == IslandHit::MediaSeek;
     drag_ = {};
-    if (GetCapture() == window_) {
+    if (releaseCapture && GetCapture() == window_) {
         ReleaseCapture();
+    }
+    if (seek) {
+        view_.setMediaSeekPreview(std::nullopt);
+        render();
     }
 }
 
@@ -316,6 +345,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         const bool changed = view_.setHover(hit);
         if (!mouseTracking_ || changed) {
             const bool showTip = hit.kind == IslandHit::Gear || hit.kind == IslandHit::PanelPin || hit.kind == IslandHit::Pin ||
+                                 hit.kind == IslandHit::MediaPrevious || hit.kind == IslandHit::MediaPlayPause ||
+                                 hit.kind == IslandHit::MediaNext ||
                                  (view_.iconsOnly() && hit.kind == IslandHit::Window);
             const DWORD flags = TME_LEAVE | (showTip ? TME_HOVER : 0);
             TRACKMOUSEEVENT track{sizeof(track), flags, window, 450};
@@ -342,6 +373,13 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             if (const auto* entry = view_.entry(hit.index)) {
                 showTooltip(entry->title, point);
             }
+        } else if (hit.kind == IslandHit::MediaPrevious) {
+            showTooltip(view_.labels().previousTrack, point);
+        } else if (hit.kind == IslandHit::MediaPlayPause) {
+            const auto* track = openMediaTrack();
+            if (track) showTooltip(track->playing ? view_.labels().pause : view_.labels().play, point);
+        } else if (hit.kind == IslandHit::MediaNext) {
+            showTooltip(view_.labels().nextTrack, point);
         }
         return 0;
     }
@@ -360,7 +398,7 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             SetForegroundWindow(window);
         }
         if (hit.kind == IslandHit::Opacity || hit.kind == IslandHit::Volume || hit.kind == IslandHit::Size ||
-            hit.kind == IslandHit::ColorChannel) {
+            hit.kind == IslandHit::ColorChannel || hit.kind == IslandHit::MediaSeek) {
             beginSliderDrag(hit, point);
         }
         return 0;
@@ -369,6 +407,9 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         if (drag_.kind != IslandHit::None) {
             moveSlider(point);
+            if (drag_.kind == IslandHit::MediaSeek && dragValue_ >= 0) {
+                command(IslandCommand::MediaSeek, dragValue_);
+            }
             endSliderDrag();
             return 0;
         }
@@ -406,12 +447,15 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         case IslandHit::Font: command(IslandCommand::Font, hit.index); break;
         case IslandHit::WindowMode: command(IslandCommand::WindowMode, hit.index); break;
         case IslandHit::Language: command(IslandCommand::Language, hit.index); break;
+        case IslandHit::MediaPrevious: command(IslandCommand::MediaPrevious); break;
+        case IslandHit::MediaPlayPause: command(IslandCommand::MediaPlayPause); break;
+        case IslandHit::MediaNext: command(IslandCommand::MediaNext); break;
         default: break;
         }
         return 0;
     }
     case WM_CAPTURECHANGED:
-        drag_ = {};
+        endSliderDrag(false);
         return 0;
     case WM_CANCELMODE:
         endSliderDrag();
@@ -443,7 +487,14 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             } else if (wParam == VK_OEM_COMMA && GetKeyState(VK_CONTROL) < 0) {
                 showSettings(!view_.settingsOpen());
             } else if (wParam == VK_TAB) {
-                changeTab(view_.tab() == IslandTab::Windows ? IslandTab::Audio : IslandTab::Windows);
+                switch (view_.tab()) {
+                case IslandTab::Windows: changeTab(view_.showMixer() ? IslandTab::Audio : IslandTab::Media); break;
+                case IslandTab::Audio: changeTab(IslandTab::Media); break;
+                case IslandTab::Media: changeTab(IslandTab::Windows); break;
+                }
+            } else if (wParam == VK_SPACE && (lParam & (1L << 30)) == 0) {
+                const auto* track = openMediaTrack();
+                if (track && track->canPlayPause) command(IslandCommand::MediaPlayPause);
             } else if (wParam == VK_RETURN && !view_.settingsOpen() && view_.tab() == IslandTab::Windows && view_.selection() >= 0) {
                 command(IslandCommand::Restore, view_.selection());
             } else if (wParam == VK_UP || wParam == VK_DOWN || wParam == VK_LEFT || wParam == VK_RIGHT) {

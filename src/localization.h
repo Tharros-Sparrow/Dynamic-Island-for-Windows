@@ -49,6 +49,13 @@ struct InterfaceText {
     const wchar_t* createWindowError;
     const wchar_t* launchError;
     const wchar_t* drawingError;
+    const wchar_t* media;
+    const wchar_t* noMedia;
+    const wchar_t* untitledTrack;
+    const wchar_t* previousTrack;
+    const wchar_t* play;
+    const wchar_t* pause;
+    const wchar_t* nextTrack;
 };
 
 inline const InterfaceText& interfaceText(Language language) {
@@ -67,7 +74,9 @@ inline const InterfaceText& interfaceText(Language language) {
         {L"Название и иконка", L"Только иконка"},
         L"Язык", L"Автосворачивание окон", L"Показывать микшер", L"Компактный режим", L"Устройство вывода звука недоступно",
         L"Нет приложений со звуком", L"Общая громкость", L"Системные звуки", L"Приложение ", L"Аудиосеанс",
-        L"Не удалось создать окно острова.", L"Не удалось запустить остров окон.", L"Не удалось инициализировать отрисовку."
+        L"Не удалось создать окно острова.", L"Не удалось запустить остров окон.", L"Не удалось инициализировать отрисовку.",
+        L"Медиа", L"Нет активного воспроизведения", L"Трек без названия",
+        L"Предыдущий трек", L"Воспроизвести", L"Пауза", L"Следующий трек"
     };
     static constexpr InterfaceText english{
         L"Sound", L"Settings", L"Open island", L"Exit",
@@ -83,7 +92,9 @@ inline const InterfaceText& interfaceText(Language language) {
         {L"Name and icon", L"Icon only"},
         L"Language", L"Auto-minimize windows", L"Show volume mixer", L"Compact mode", L"No audio output available",
         L"No apps with audio", L"Master volume", L"System sounds", L"Application ", L"Audio session",
-        L"Could not create the island window.", L"Could not start the island.", L"Could not initialize rendering."
+        L"Could not create the island window.", L"Could not start the island.", L"Could not initialize rendering.",
+        L"Media", L"No active playback", L"Untitled track",
+        L"Previous track", L"Play", L"Pause", L"Next track"
     };
     return language == Language::English ? english : russian;
 }

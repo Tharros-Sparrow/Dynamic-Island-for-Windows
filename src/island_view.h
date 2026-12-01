@@ -1,13 +1,16 @@
 #pragma once
 
 #include "audio_mixer.h"
+#include "media_player.h"
 #include "settings.h"
 #include "window_manager.h"
 
 #include <array>
 #include <optional>
 
-enum class IslandTab { Windows, Audio };
+namespace Gdiplus { class Bitmap; }
+
+enum class IslandTab { Windows, Audio, Media };
 enum class IslandSettingsPage { Layout, Appearance, General };
 enum class IslandSettingsDetail { Overview, BackgroundColor, TextColor, Themes, Fonts, Language, AppDisplay };
 
@@ -25,7 +28,7 @@ struct IslandHit {
     enum Kind {
         None, Expand, Collapse, Gear, PanelPin, Tab, Window, Pin, AutoMinimize, ShowMixer, ShowCompact,
         Quit, SettingsPage, SettingsDetail, Edge, Alignment, Size, SizePreset, Opacity, Font, Theme, Swatch, ColorChannel,
-        AutomaticTextColor, WindowMode, Language, Volume
+        AutomaticTextColor, WindowMode, Language, Volume, MediaPrevious, MediaPlayPause, MediaNext, MediaSeek
     } kind{None};
     int index{-1};
 
@@ -40,6 +43,9 @@ public:
     std::size_t minimizedCount() const { return minimized_.size(); }
     bool setSettings(const IslandSettings& settings);
     bool setLevels(const std::vector<AudioLevel>& levels);
+    bool setMedia(std::shared_ptr<const MediaTrack> track);
+    const MediaTrack* media() const { return media_.get(); }
+    void setMediaSeekPreview(std::optional<int> value) { mediaSeekPreview_ = value; }
     void setExpanded(bool expanded);
     bool expanded() const { return expanded_; }
     void setPinned(bool pinned) { pinned_ = pinned; }
@@ -93,6 +99,10 @@ private:
 
     std::vector<WindowEntry> minimized_;
     std::vector<AudioLevel> levels_;
+    std::shared_ptr<const MediaTrack> media_;
+    std::shared_ptr<const std::vector<std::uint8_t>> coverBytes_;
+    std::shared_ptr<Gdiplus::Bitmap> coverBitmap_;
+    std::optional<int> mediaSeekPreview_;
     std::vector<InteractiveArea> interactive_;
     std::unordered_map<HWND, CachedIcon> icons_;
     IslandSettings settings_;
