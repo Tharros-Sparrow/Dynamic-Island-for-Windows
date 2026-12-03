@@ -2,15 +2,17 @@
 
 #include "audio_mixer.h"
 #include "media_player.h"
+#include "notification_inbox.h"
 #include "settings.h"
 #include "window_manager.h"
+#include "wireless_batteries.h"
 
 #include <array>
 #include <optional>
 
 namespace Gdiplus { class Bitmap; }
 
-enum class IslandTab { Windows, Audio, Media };
+enum class IslandTab { Windows, Audio, Media, Notifications };
 enum class IslandSettingsPage { Layout, Appearance, General };
 enum class IslandSettingsDetail { Overview, BackgroundColor, TextColor, Themes, Fonts, Language, AppDisplay };
 
@@ -26,9 +28,11 @@ struct IslandSliderTrack {
 
 struct IslandHit {
     enum Kind {
-        None, Expand, Collapse, Gear, PanelPin, Tab, Window, Pin, AutoMinimize, ShowMixer, ShowCompact,
+        None, Expand, Collapse, Gear, PanelPin, Tab, Window, Pin, AutoMinimize, ShowMixer, ShowCompact, HideWindowsBanners,
         Quit, SettingsPage, SettingsDetail, Edge, Alignment, Size, SizePreset, Opacity, Font, Theme, Swatch, ColorChannel,
-        AutomaticTextColor, WindowMode, Language, Volume, MediaPrevious, MediaPlayPause, MediaNext, MediaSeek
+        AutomaticTextColor, WindowMode, Language, Volume, MediaPrevious, MediaPlayPause, MediaNext, MediaSeek,
+        NotificationTab, NotificationBanner, EnableNotifications, DisableNotifications, NotificationSettings,
+        NotificationRow, ClearNotifications, DismissNotification, DismissNotificationBanner, Battery, BatteryOverflow
     } kind{None};
     int index{-1};
 
@@ -44,7 +48,21 @@ public:
     bool setSettings(const IslandSettings& settings);
     bool setLevels(const std::vector<AudioLevel>& levels);
     bool setMedia(std::shared_ptr<const MediaTrack> track);
+    bool setBatteries(std::shared_ptr<const std::vector<WirelessBattery>> batteries);
+    std::wstring batteryHint(int index) const;
     const MediaTrack* media() const { return media_.get(); }
+    bool setNotifications(std::shared_ptr<const NotificationSnapshot> snapshot);
+    bool setMutedCount(std::size_t count);
+    std::wstring notificationBellHint() const;
+    std::size_t notificationCount() const { return settings_.showNotifications && notifications_ ? notifications_->items.size() : 0; }
+    const AppNotification* notification(int index) const;
+    std::span<const AppNotification> notificationItems() const;
+    bool canShowBanner() const { return settings_.showNotifications && !settings_.quietNotifications && !expanded_; }
+    bool hasBanner() const { return banner_.has_value(); }
+    const AppNotification* banner() const { return banner_ && bannerOpen_ ? &*banner_ : nullptr; }
+    void showBanner(const AppNotification& item) { banner_ = item; bannerOpen_ = true; }
+    void closeBanner() { bannerOpen_ = false; }
+    void clearBanner() { closeBanner(); banner_.reset(); }
     void setMediaSeekPreview(std::optional<int> value) { mediaSeekPreview_ = value; }
     void setExpanded(bool expanded);
     bool expanded() const { return expanded_; }
@@ -94,12 +112,16 @@ private:
     int rowCount() const;
     float settingsBodyHeight() const;
 
-    static constexpr float compactWidth = 144;
+    static constexpr float compactWidth = 152;
     static constexpr float compactHeight = 34;
 
     std::vector<WindowEntry> minimized_;
     std::vector<AudioLevel> levels_;
     std::shared_ptr<const MediaTrack> media_;
+    std::shared_ptr<const std::vector<WirelessBattery>> batteries_;
+    std::shared_ptr<const NotificationSnapshot> notifications_;
+    std::optional<AppNotification> banner_;
+    std::size_t mutedCount_{};
     std::shared_ptr<const std::vector<std::uint8_t>> coverBytes_;
     std::shared_ptr<Gdiplus::Bitmap> coverBitmap_;
     std::optional<int> mediaSeekPreview_;
@@ -112,6 +134,7 @@ private:
     bool expanded_{};
     bool pinned_{};
     bool settingsOpen_{};
+    bool bannerOpen_{};
     int firstRow_{};
     int selected_{-1};
     int columns_{1};

@@ -56,6 +56,26 @@ struct InterfaceText {
     const wchar_t* play;
     const wchar_t* pause;
     const wchar_t* nextTrack;
+    const wchar_t* notifications;
+    const wchar_t* notificationsOff;
+    const wchar_t* notificationsEmpty;
+    const wchar_t* notificationsRequesting;
+    const wchar_t* notificationsLoading;
+    const wchar_t* notificationsDenied;
+    const wchar_t* notificationsUnavailable;
+    const wchar_t* enableNotifications;
+    const wchar_t* disableNotifications;
+    const wchar_t* windowsSettings;
+    const wchar_t* windowsApp;
+    const wchar_t* quietNotifications;
+    const wchar_t* mutedNotifications;
+    const wchar_t* notificationBellHint;
+    const wchar_t* clearNotifications;
+    const wchar_t* dismissNotification;
+    const wchar_t* openNotificationApp;
+    const wchar_t* openNotificationFailed;
+    const wchar_t* wirelessDevice;
+    const wchar_t* hideWindowsBanners;
 };
 
 inline const InterfaceText& interfaceText(Language language) {
@@ -76,7 +96,15 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Нет приложений со звуком", L"Общая громкость", L"Системные звуки", L"Приложение ", L"Аудиосеанс",
         L"Не удалось создать окно острова.", L"Не удалось запустить остров окон.", L"Не удалось инициализировать отрисовку.",
         L"Медиа", L"Нет активного воспроизведения", L"Трек без названия",
-        L"Предыдущий трек", L"Воспроизвести", L"Пауза", L"Следующий трек"
+        L"Предыдущий трек", L"Воспроизвести", L"Пауза", L"Следующий трек",
+        L"Уведомления", L"Разрешите доступ, чтобы видеть уведомления приложений Windows.",
+        L"Пока нет уведомлений из Windows.", L"Подтвердите доступ в Windows.",
+        L"Загружаем уведомления…", L"Проверьте разрешение на уведомления в параметрах Windows.",
+        L"Windows не предоставила доступ к списку уведомлений.",
+        L"Разрешить доступ", L"Отключить", L"Параметры Windows", L"Приложение Windows",
+        L"Не беспокоить", L"Заглушено", L"Двойной щелчок переключает режим «Не беспокоить».",
+        L"Очистить список", L"Убрать из центра уведомлений Windows", L"Открыть приложение",
+        L"Windows не смогла открыть приложение.", L"Беспроводное устройство", L"Баннеры только в острове"
     };
     static constexpr InterfaceText english{
         L"Sound", L"Settings", L"Open island", L"Exit",
@@ -94,7 +122,14 @@ inline const InterfaceText& interfaceText(Language language) {
         L"No apps with audio", L"Master volume", L"System sounds", L"Application ", L"Audio session",
         L"Could not create the island window.", L"Could not start the island.", L"Could not initialize rendering.",
         L"Media", L"No active playback", L"Untitled track",
-        L"Previous track", L"Play", L"Pause", L"Next track"
+        L"Previous track", L"Play", L"Pause", L"Next track",
+        L"Notifications", L"Allow access to see notifications from Windows apps.",
+        L"No Windows notifications available.", L"Confirm access in Windows.", L"Loading notifications…",
+        L"Check notification access in Windows Settings.", L"Windows could not provide the notification list.",
+        L"Allow access", L"Turn off", L"Windows Settings", L"Windows app",
+        L"Do not disturb", L"Muted", L"Double-click to toggle Do not disturb.",
+        L"Clear list", L"Dismiss from Windows Notification Center", L"Open app",
+        L"Windows could not open the app.", L"Wireless device", L"Show banners only in the island"
     };
     return language == Language::English ? english : russian;
 }

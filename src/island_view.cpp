@@ -19,12 +19,18 @@ using namespace Gdiplus;
 
 constexpr float panelWidth = 610;
 constexpr float headerHeight = 46;
-constexpr float bodyTop = 52;
+constexpr float headerSpace = 52;
 constexpr float panelPadding = 18;
 constexpr float settingsFooter = 43;
 constexpr float listRowHeight = 52;
 constexpr float iconRowHeight = 63;
 constexpr float audioRowHeight = 55;
+constexpr float notificationRowHeight = 72;
+constexpr float notificationsHeaderHeight = 36;
+constexpr float notificationBannerWidth = 428;
+constexpr float notificationBannerHeight = 111;
+constexpr float batteryWidth = 70;
+constexpr float batteryOverflowWidth = 32;
 constexpr float settingsHeight = 321;
 constexpr float emptyHeight = 67;
 constexpr std::array languageNames{L"Русский", L"English"};
@@ -127,13 +133,13 @@ void fill(Graphics& graphics, Box box, float radius, Color color) {
 }
 
 void text(Graphics& graphics, const FontFamily& family, std::wstring_view value, Box box, Color color, float size,
-          INT weight, StringAlignment align, bool translucent) {
+          INT weight, StringAlignment align, bool translucent, bool wrap = false) {
     if (box.width <= 0 || value.empty()) {
         return;
     }
     Font font(&family, size, weight, UnitPixel);
     StringFormat format;
-    format.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsLineLimit);
+    format.SetFormatFlags(wrap ? StringFormatFlagsLineLimit : StringFormatFlagsNoWrap | StringFormatFlagsLineLimit);
     format.SetTrimming(StringTrimmingEllipsisCharacter);
     format.SetLineAlignment(StringAlignmentCenter);
     format.SetAlignment(align);
@@ -176,6 +182,21 @@ void musicGlyph(Graphics& graphics, float x, float y, float scale, Color color) 
     graphics.DrawLines(&pen, stem, static_cast<INT>(std::size(stem)));
     SolidBrush brush(color);
     graphics.FillEllipse(&brush, x - 5 * scale, y + 5 * scale, 11 * scale, 7 * scale);
+}
+
+void bellGlyph(Graphics& graphics, float x, float y, float scale, Color ink) {
+    Pen pen(ink, 1.55f * scale);
+    pen.SetLineJoin(LineJoinRound);
+    const PointF outline[]{{x - 6 * scale, y + 4 * scale}, {x - 4.5f * scale, y + 2 * scale},
+                           {x - 4.5f * scale, y - 2 * scale}, {x + 4.5f * scale, y - 2 * scale},
+                           {x + 4.5f * scale, y + 2 * scale}, {x + 6 * scale, y + 4 * scale}};
+    GraphicsPath path;
+    path.AddLines(outline, 3);
+    path.AddArc(x - 4.5f * scale, y - 6.5f * scale, 9.0f * scale, 9.0f * scale, 180, 180);
+    path.AddLines(outline + 3, 3);
+    path.CloseFigure();
+    graphics.DrawPath(&pen, &path);
+    graphics.DrawArc(&pen, x - 2 * scale, y + 3 * scale, 4.0f * scale, 4.0f * scale, 15, 150);
 }
 
 void transportGlyph(Graphics& graphics, float x, float y, IslandHit::Kind action, bool playing, Color color) {
@@ -236,12 +257,38 @@ std::shared_ptr<Bitmap> decodeCover(const std::vector<std::uint8_t>& bytes) {
     return cover;
 }
 
-void chevron(Graphics& graphics, float x, float y, Color color, bool up) {
+void batteryGlyph(Graphics& graphics, float x, float y, int percent, Color ink) {
+    GraphicsPath outline;
+    roundedPath(outline, {x - 7, y - 4.5f, 12, 9}, 1.8f);
+    Pen pen(ink, 1.3f);
+    graphics.DrawPath(&pen, &outline);
+    fill(graphics, {x + 5.7f, y - 1.5f, 1.7f, 3}, 0.7f, ink);
+    fill(graphics, {x - 5, y - 2.5f, 8.0f * percent / 100, 5}, 0.8f, ink);
+}
+
+void headphonesGlyph(Graphics& graphics, float x, float y, Color ink) {
+    Pen pen(ink, 1.35f);
+    graphics.DrawArc(&pen, RectF(x - 5.5f, y - 6, 11, 12), 180, 180);
+    graphics.DrawLine(&pen, x - 5.5f, y, x - 5.5f, y + 2.5f);
+    graphics.DrawLine(&pen, x + 5.5f, y, x + 5.5f, y + 2.5f);
+    fill(graphics, {x - 6, y + 0.3f, 3.5f, 5.5f}, 1.3f, ink);
+    fill(graphics, {x + 2.5f, y + 0.3f, 3.5f, 5.5f}, 1.3f, ink);
+}
+
+void mouseGlyph(Graphics& graphics, float x, float y, Color ink) {
+    GraphicsPath outline;
+    roundedPath(outline, {x - 4.5f, y - 6.5f, 9, 13}, 4.5f);
+    Pen pen(ink, 1.3f);
+    graphics.DrawPath(&pen, &outline);
+    graphics.DrawLine(&pen, x, y - 4.5f, x, y - 1.5f);
+}
+
+void chevron(Graphics& graphics, float x, float y, Color color, bool up, float scale = 1.0f) {
     Pen pen(color, 1.65f);
     pen.SetLineJoin(LineJoinRound);
-    const float ends = up ? y + 1.5f : y - 1.5f;
-    const float tip = up ? y - 1.5f : y + 1.5f;
-    const PointF points[]{{x - 4, ends}, {x, tip}, {x + 4, ends}};
+    const float ends = up ? y + 1.5f * scale : y - 1.5f * scale;
+    const float tip = up ? y - 1.5f * scale : y + 1.5f * scale;
+    const PointF points[]{{x - 4 * scale, ends}, {x, tip}, {x + 4 * scale, ends}};
     graphics.DrawLines(&pen, points, static_cast<INT>(std::size(points)));
 }
 
@@ -471,6 +518,63 @@ bool IslandView::setMedia(std::shared_ptr<const MediaTrack> track) {
     return true;
 }
 
+bool IslandView::setBatteries(std::shared_ptr<const std::vector<WirelessBattery>> batteries) {
+    if (batteries_ == batteries) return false;
+    batteries_ = std::move(batteries);
+    return true;
+}
+
+std::wstring IslandView::batteryHint(int index) const {
+    if (!batteries_) return {};
+    const auto label = [this](const WirelessBattery& battery) {
+        std::wstring value = battery.name.empty() ? labels().wirelessDevice : battery.name;
+        value += battery.approximate ? L" · ≈" : L" · ";
+        value += std::to_wstring(battery.percent) + L"%";
+        return value;
+    };
+    if (index >= 0) {
+        return static_cast<std::size_t>(index) < batteries_->size() ? label((*batteries_)[index]) : std::wstring{};
+    }
+    std::wstring result;
+    for (const auto& battery : *batteries_) {
+        if (!result.empty()) result += L"\r\n";
+        result += label(battery);
+    }
+    return result;
+}
+
+bool IslandView::setNotifications(std::shared_ptr<const NotificationSnapshot> snapshot) {
+    if (notifications_ == snapshot) return false;
+    notifications_ = std::move(snapshot);
+    if (banner_ && (!notifications_ ||
+        std::ranges::find(notifications_->items, banner_->key(), &AppNotification::key) == notifications_->items.end())) {
+        clearBanner();
+    }
+    return true;
+}
+
+bool IslandView::setMutedCount(std::size_t count) {
+    if (mutedCount_ == count) return false;
+    mutedCount_ = count;
+    return settings_.quietNotifications && (!expanded_ || (!settingsOpen_ && tab_ == IslandTab::Notifications));
+}
+
+std::wstring IslandView::notificationBellHint() const {
+    std::wstring hint = labels().notificationBellHint;
+    if (settings_.quietNotifications) {
+        hint += L"\r\n" + std::wstring(labels().mutedNotifications) + L" " + std::to_wstring(mutedCount_);
+    }
+    return hint;
+}
+
+const AppNotification* IslandView::notification(int index) const {
+    return index >= 0 && static_cast<std::size_t>(index) < notificationCount() ? &notifications_->items[index] : nullptr;
+}
+
+std::span<const AppNotification> IslandView::notificationItems() const {
+    return notificationCount() ? std::span<const AppNotification>(notifications_->items) : std::span<const AppNotification>{};
+}
+
 void IslandView::setExpanded(bool expanded) {
     expanded_ = expanded;
     settingsOpen_ = false;
@@ -519,8 +623,8 @@ float IslandView::settingsBodyHeight() const {
     case IslandSettingsDetail::Language: return 78;
     case IslandSettingsDetail::AppDisplay: return 105;
     case IslandSettingsDetail::Overview:
-        if (settingsPage_ == IslandSettingsPage::Appearance) return 284;
-        if (settingsPage_ == IslandSettingsPage::General) return 238;
+        if (settingsPage_ == IslandSettingsPage::Appearance) return 242;
+        if (settingsPage_ == IslandSettingsPage::General) return 272;
         return settingsHeight;
     default: return settingsHeight;
     }
@@ -559,6 +663,7 @@ const AudioLevel* IslandView::level(int index) const {
 
 int IslandView::rowCount() const {
     if (tab_ == IslandTab::Media) return 0;
+    if (tab_ == IslandTab::Notifications) return static_cast<int>(notificationCount());
     if (tab_ == IslandTab::Audio) {
         return std::max(0, static_cast<int>(levels_.size()) - 1);
     }
@@ -618,34 +723,43 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const float workWidth = static_cast<float>(workArea.right - workArea.left);
     const float workHeight = static_cast<float>(workArea.bottom - workArea.top);
     const float userScale = dpiScale * settings_.scale();
-    const float minWidth = settingsOpen_ ? 430.0f : expanded_ ? 350.0f : compactWidth;
-    const float scale = std::max(0.25f, std::min({userScale, workHeight / (bodyTop + settingsHeight + settingsFooter + 8),
+    const bool growBanner = !expanded_ && bannerOpen_;
+    const float minWidth = settingsOpen_ ? 430.0f : (expanded_ || growBanner) ? 384.0f : compactWidth;
+    const float scale = std::max(0.25f, std::min({userScale, workHeight / (headerSpace + settingsHeight + settingsFooter + 8),
                                                   workWidth / (minWidth + 8)}));
     const float availableWidth = std::max(1.0f, workWidth / scale - 8);
-    const float nextWidth = std::min(availableWidth, expanded_ ? panelWidth : compactWidth);
+    const int batteryCount = batteries_ ? static_cast<int>(batteries_->size()) : 0;
+    const float mutedWidth = settings_.quietNotifications ? 25.0f : 0.0f;
+    const float compactBase = compactWidth + mutedWidth;
+    const float compactTarget = std::min(panelWidth, compactBase + batteryCount * batteryWidth);
+    const float nextWidth = std::min(availableWidth, expanded_ ? panelWidth : growBanner ? notificationBannerWidth : compactTarget);
     const bool wide = nextWidth >= 540;
     const float margin = wide ? 38.0f : 28.0f;
     const bool audio = !settingsOpen_ && tab_ == IslandTab::Audio;
     const bool media = !settingsOpen_ && tab_ == IslandTab::Media;
+    const bool notifications = !settingsOpen_ && tab_ == IslandTab::Notifications;
     const bool windowList = !settingsOpen_ && tab_ == IslandTab::Windows;
     const bool grid = windowList && iconsOnly();
     const bool splitMixer = audio && wide && !levels_.empty();
-    const float itemHeight = grid ? iconRowHeight : audio ? audioRowHeight : listRowHeight;
+    const float itemHeight = grid ? iconRowHeight : audio ? audioRowHeight : notifications ? notificationRowHeight : listRowHeight;
     const float footer = settingsOpen_ ? settingsFooter : panelPadding;
 
     columns_ = grid ? std::clamp(static_cast<int>((nextWidth - 2 * margin) / 66), 1, 8) :
                (windowList && wide && windows.size() > 1 ? 2 : 1);
     const float masterHeight = audio && !splitMixer && !levels_.empty() ? audioRowHeight : 0.0f;
-    rowLimit_ = std::clamp(static_cast<int>((workHeight / scale - bodyTop - footer - masterHeight - 8) / itemHeight),
-                           1, grid ? 3 : 5);
+    const float notificationHeader = notificationsHeaderHeight + (settings_.showNotifications ? 25.0f : 0.0f);
+    const float extraHeight = notifications ? notificationHeader : masterHeight;
+    rowLimit_ = std::clamp(static_cast<int>((workHeight / scale - headerSpace - footer - extraHeight - 8) / itemHeight),
+                           1, grid ? 3 : notifications ? 4 : 5);
     const int count = rowCount();
     const int visibleRows = std::min(count, rowLimit_);
     firstRow_ = std::clamp(firstRow_, 0, std::max(0, count - rowLimit_));
     const float rowsHeight = visibleRows ? visibleRows * itemHeight : emptyHeight;
     const float bodyHeight = settingsOpen_ ? settingsBodyHeight() :
+                             notifications ? notificationHeader + (visibleRows ? rowsHeight : 96.0f) :
                              media ? (media_ ? (media_->duration > 0 ? 168.0f : 141.0f) : emptyHeight) :
                              splitMixer ? std::max(85.0f, rowsHeight) : masterHeight + rowsHeight;
-    const float nextHeight = expanded_ ? bodyTop + bodyHeight + footer : compactHeight;
+    const float nextHeight = expanded_ ? headerSpace + bodyHeight + footer : growBanner ? notificationBannerHeight : compactHeight;
 
     const auto now = GetTickCount64();
     if (nextWidth != targetWidth_ || nextHeight != targetHeight_) {
@@ -662,6 +776,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     height_ = std::lerp(startHeight_, targetHeight_, easing);
     if (progress == 1.0f) {
         animationStart_ = 0;
+        if (!bannerOpen_) banner_.reset();
     }
     scale_ = scale;
     const bool showExpanded = expanded_ && width_ >= std::min(nextWidth, 260.0f);
@@ -698,6 +813,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         const Palette color(settings_);
         const Color selectedTile = mix(color.tile, color.ink, 0.10f);
         const Color divider = mix(color.base, color.ink, 0.11f);
+        const float headerY = atBottom() ? height_ - headerSpace : 0;
+        const float bodyTop = atBottom() ? panelPadding : headerSpace;
         const Box content{margin, bodyTop, std::max(1.0f, width_ - 2 * margin), bodyHeight};
         const FontFamily uiFont(islandFonts.front());
         const FontFamily chosenFont(islandFonts[settings_.fontIndex]);
@@ -705,14 +822,16 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         const COLORREF foreground = settings_.foreground();
         const Color islandInk = foreground == CLR_INVALID ? color.ink : fromColorRef(foreground);
         const auto drawText = [&](std::wstring_view value, Box box, Color ink, float size,
-                                  INT weight = FontStyleRegular, StringAlignment align = StringAlignmentNear) {
+                                  INT weight = FontStyleRegular, StringAlignment align = StringAlignmentNear, bool wrap = false) {
             if (!settingsOpen_ && foreground != CLR_INVALID) {
                 ink = islandInk;
             }
-            text(graphics, settingsOpen_ ? uiFont : islandFont, value, box, ink, size, weight, align, settings_.opacity < 70);
+            text(graphics, settingsOpen_ ? uiFont : islandFont, value, box, ink, size, weight, align, settings_.opacity < 70, wrap);
         };
-        const auto hit = [this](IslandHit action, Box box) {
-            interactive_.push_back({action, box.x, box.y, box.width, box.height});
+        float hitBottom = height_;
+        const auto hit = [this, &hitBottom](IslandHit action, Box box) {
+            const float visibleHeight = std::min(box.bottom(), hitBottom) - box.y;
+            if (visibleHeight > 0) interactive_.push_back({action, box.x, box.y, box.width, visibleHeight});
         };
         const auto button = [&](IslandHit action, Box box, std::wstring_view label, bool selected) {
             if (selected || hover_ == action) {
@@ -751,28 +870,99 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         graphics.SetClip(&shape);
         Pen rule(divider, 1);
 
-        if (!showExpanded) {
+        const auto notificationName = [&](const AppNotification& item) -> std::wstring_view {
+            return item.source.empty() ? std::wstring_view(strings.windowsApp) : std::wstring_view(item.source);
+        };
+        const auto dismissButton = [&](IslandHit action, const Box& box) {
+            if (hover_ == action) fill(graphics, box, 12, selectedTile);
+            Pen ink(color.secondary, 1.4f);
+            graphics.DrawLine(&ink, box.x + 10, box.y + 10, box.x + 17, box.y + 17);
+            graphics.DrawLine(&ink, box.x + 17, box.y + 10, box.x + 10, box.y + 17);
+            hit(action, box);
+        };
+        if (!expanded_ && banner_ && width_ >= std::min(265.0f, availableWidth) && height_ >= 72) {
+            const auto& item = *banner_;
+            const Box card{31, 12, width_ - 62, height_ - 24};
+            const IslandHit action{IslandHit::NotificationBanner};
+            fill(graphics, card, 15, hover_ == action ? color.hover : color.tile);
+            bellGlyph(graphics, card.x + 21, card.y + 21, 1.02f, color.accent);
+            const float x = card.x + 42;
+            const float labelWidth = card.width - 78;
+            drawText(notificationName(item), {x, card.y + 8, labelWidth, 20}, color.secondary, 11);
+            drawText(item.title, {x, card.y + 28, labelWidth, 24}, color.ink, 15, FontStyleBold);
+            drawText(item.body, {x, card.y + 53, labelWidth, 24}, color.secondary, 12);
+            if (bannerOpen_) {
+                dismissButton({IslandHit::DismissNotificationBanner}, {card.right() - 34, card.y + 7, 27, 28});
+                if (!item.appId.empty()) hit(action, card);
+            }
+        } else if (!showExpanded) {
             const float center = width_ / 2;
             const float hitHeight = std::min(height_, compactHeight);
             const float top = atBottom() ? height_ - hitHeight : 0;
-            const Box badge{center - 42, top + 4, 84, 24};
+            const float iconY = top + 17;
+            const float badgeWidth = expanded_ ? 0.0f : mutedWidth;
+            const float availableBatteries = std::max(0.0f, width_ - compactBase);
+            const bool showOverflow = !expanded_ && batteryCount * batteryWidth > availableBatteries &&
+                                      availableBatteries >= batteryOverflowWidth;
+            const int shown = expanded_ ? 0 : std::min(batteryCount, std::max(0, static_cast<int>(
+                (availableBatteries - (showOverflow ? batteryOverflowWidth : 0)) / batteryWidth)));
+            const float batterySpan = shown * batteryWidth + (showOverflow ? batteryOverflowWidth : 0.0f);
+            const float start = center - (107 + badgeWidth + batterySpan) / 2;
+            const float controlsX = start + badgeWidth;
+            const Box badge{controlsX + 39, top + 4, 49, 26};
             if (hover_.kind == IslandHit::Expand) {
-                fill(graphics, badge, 12, color.hover);
+                fill(graphics, badge, 13, color.hover);
             }
-            stackGlyph(graphics, center - 30, top + 8, color.secondary);
-            drawText(std::to_wstring(windows.size()), {center - 11, top + 4, 32, 24}, color.ink, 13,
+            const auto iconTransform = graphics.Save();
+            graphics.TranslateTransform(controlsX + 45, iconY - 6);
+            graphics.ScaleTransform(0.78f, 0.78f);
+            stackGlyph(graphics, 0, 0, color.secondary);
+            graphics.Restore(iconTransform);
+            drawText(std::to_wstring(windows.size()), {controlsX + 62, top + 4, 26, 26}, color.ink, 13,
                      FontStyleBold, StringAlignmentCenter);
-            chevron(graphics, center + 28, top + 16, color.secondary, atBottom());
+            chevron(graphics, controlsX + 99 + batterySpan, iconY, color.secondary, atBottom(), 1.55f);
             if (media_ && media_->playing) {
-                musicGlyph(graphics, center + 42, top + 15, 0.53f, color.accent);
+                musicGlyph(graphics, controlsX + 29, iconY - 0.5f, 0.63f, color.accent);
+            }
+            for (int i = 0; i < shown; ++i) {
+                const auto& battery = (*batteries_)[i];
+                const int charge = battery.percent;
+                const float x = controlsX + 88 + i * batteryWidth;
+                const IslandHit action{IslandHit::Battery, i};
+                const Box cell{x, top + 4, batteryWidth, 26};
+                if (hover_ == action) fill(graphics, cell, 12, color.hover);
+                const Color ink = charge <= 20 ? color.amber : color.secondary;
+                switch (battery.kind) {
+                case WirelessDeviceKind::Headphones: headphonesGlyph(graphics, x + 10, iconY, ink); break;
+                case WirelessDeviceKind::Mouse: mouseGlyph(graphics, x + 10, iconY, ink); break;
+                case WirelessDeviceKind::Generic: batteryGlyph(graphics, x + 10, iconY, charge, ink); break;
+                }
+                const auto percentage = (battery.approximate ? L"≈" : L"") + std::to_wstring(charge) + L"%";
+                drawText(percentage, {x + 18, top + 4, batteryWidth - 19, 26},
+                         color.ink, 11, FontStyleBold, StringAlignmentCenter);
+                hit(action, cell);
+            }
+            if (showOverflow) {
+                const IslandHit action{IslandHit::BatteryOverflow};
+                const Box cell{controlsX + 88 + shown * batteryWidth, top + 4, batteryOverflowWidth, 26};
+                button(action, cell, L"+" + std::to_wstring(batteryCount - shown), false);
             }
             if (!expanded_) {
-                const float hitWidth = std::min(compactWidth, width_);
-                hit({IslandHit::Expand}, {center - hitWidth / 2, top, hitWidth, hitHeight});
+                const float bellX = start + 9;
+                const bool alert = notificationCount() && !settings_.quietNotifications;
+                bellGlyph(graphics, bellX, iconY, 1.01f, alert ? color.accent : color.secondary);
+                if (settings_.quietNotifications) {
+                    Pen slash(color.secondary, 1.4f);
+                    graphics.DrawLine(&slash, bellX - 6, top + 22, bellX + 6, top + 10);
+                    drawText(mutedCount_ > 99 ? L"99+" : std::to_wstring(mutedCount_),
+                             {start + 17, top + 4, badgeWidth, 26}, color.accent, 10, FontStyleBold, StringAlignmentCenter);
+                }
+                hit({IslandHit::NotificationTab}, {start, top + 3, 20 + badgeWidth, 27});
+                hit({IslandHit::Expand}, {start, top, 107 + badgeWidth + batterySpan, hitHeight});
             }
         } else if (settingsOpen_) {
-            gearGlyph(graphics, content.x + 9, 24, color.accent);
-            drawText(strings.settings, {content.x + 24, 8, content.width - 122, 30}, color.ink, 14, FontStyleBold);
+            gearGlyph(graphics, content.x + 9, headerY + 24, color.accent);
+            drawText(strings.settings, {content.x + 24, headerY + 8, content.width - 122, 30}, color.ink, 14, FontStyleBold);
         } else {
             const std::array actions{IslandHit{IslandHit::Tab, static_cast<int>(IslandTab::Windows)},
                                      IslandHit{IslandHit::Tab, static_cast<int>(IslandTab::Audio)},
@@ -781,12 +971,12 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             const std::array chipWidths{158.0f, 86.0f, 96.0f};
             const std::array iconCutoffs{138.0f, 71.0f, 76.0f};
             const float naturalWidth = settings_.showMixer ? 350.0f : 259.0f;
-            const float fit = std::clamp((content.width - 104) / naturalWidth, 0.0f, 1.0f);
+            const float fit = std::clamp((content.width - 139) / naturalWidth, 0.0f, 1.0f);
             float x = content.x;
             for (std::size_t index = 0; index < actions.size(); ++index) {
                 if (index == 1 && !settings_.showMixer) continue;
                 const bool selected = actions[index].index == static_cast<int>(tab_);
-                const Box chip{x, 9, chipWidths[index] * fit, 29};
+                const Box chip{x, headerY + 9, chipWidths[index] * fit, 29};
                 const bool icons = chip.width >= iconCutoffs[index];
                 const bool showCount = index == 0 && chip.width >= 119;
                 if (selected || hover_ == actions[index]) {
@@ -795,11 +985,11 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 const Color ink = selected ? color.ink : color.secondary;
                 if (icons) {
                     if (index == 1) {
-                        speakerGlyph(graphics, chip.x + 11, 16, ink);
+                        speakerGlyph(graphics, chip.x + 11, headerY + 16, ink);
                     } else if (index == 0) {
-                        stackGlyph(graphics, chip.x + 9, 16, ink);
+                        stackGlyph(graphics, chip.x + 9, headerY + 16, ink);
                     } else {
-                        musicGlyph(graphics, chip.x + 14, 23, 0.61f, media_ && media_->playing ? color.accent : ink);
+                        musicGlyph(graphics, chip.x + 14, headerY + 23, 0.61f, media_ && media_->playing ? color.accent : ink);
                     }
                 }
                 const bool centered = !icons && !showCount;
@@ -817,26 +1007,45 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         }
 
         if (showExpanded) {
-            const Box pin{content.right() - 94, 9, 28, 29};
+            if (!settingsOpen_) {
+                const Box bell{content.right() - 127, headerY + 9, 28, 29};
+                const bool selected = tab_ == IslandTab::Notifications;
+                const IslandHit action{IslandHit::NotificationTab};
+                if (selected || hover_ == action) fill(graphics, bell, 13, selected ? selectedTile : color.hover);
+                bellGlyph(graphics, bell.x + bell.width / 2, headerY + 22, 1.02f, selected ? color.ink : color.secondary);
+                if (settings_.quietNotifications) {
+                    Pen slash(color.secondary, 1.5f);
+                    graphics.DrawLine(&slash, bell.x + 6, bell.y + 22, bell.x + 22, bell.y + 7);
+                } else if (notificationCount()) {
+                    fill(graphics, {bell.right() - 8, bell.y + 3, 5, 5}, 2.5f, color.accent);
+                }
+                hit(action, bell);
+            }
+            const Box pin{content.right() - 94, headerY + 9, 28, 29};
             if (pinned_ || hover_.kind == IslandHit::PanelPin) {
                 fill(graphics, pin, 13, pinned_ ? selectedTile : color.hover);
             }
-            lockGlyph(graphics, pin.x + pin.width / 2, 22, pinned_ ? color.accent : color.secondary, pinned_);
+            lockGlyph(graphics, pin.x + pin.width / 2, headerY + 22, pinned_ ? color.accent : color.secondary, pinned_);
             hit({IslandHit::PanelPin}, pin);
 
-            const Box gear{content.right() - 61, 9, 28, 29};
+            const Box gear{content.right() - 61, headerY + 9, 28, 29};
             if (settingsOpen_ || hover_.kind == IslandHit::Gear) {
                 fill(graphics, gear, 13, selectedTile);
             }
-            gearGlyph(graphics, gear.x + gear.width / 2, 24, settingsOpen_ ? color.accent : color.secondary);
+            gearGlyph(graphics, gear.x + gear.width / 2, headerY + 24, settingsOpen_ ? color.accent : color.secondary);
             hit({IslandHit::Gear}, gear);
-            const Box close{content.right() - 28, 9, 28, 29};
+            const Box close{content.right() - 28, headerY + 9, 28, 29};
             if (hover_.kind == IslandHit::Collapse) {
                 fill(graphics, close, 13, color.hover);
             }
-            chevron(graphics, close.x + close.width / 2, 24, color.secondary, !atBottom());
+            chevron(graphics, close.x + close.width / 2, headerY + 24, color.secondary, !atBottom());
             hit({IslandHit::Collapse}, close);
-            graphics.DrawLine(&rule, content.x, headerHeight, content.right(), headerHeight);
+            const float dividerY = atBottom() ? headerY + headerSpace - headerHeight : headerHeight;
+            graphics.DrawLine(&rule, content.x, dividerY, content.right(), dividerY);
+            if (atBottom()) {
+                hitBottom = std::max(0.0f, dividerY);
+                graphics.SetClip(RectF(0, 0, width_, hitBottom), CombineModeIntersect);
+            }
         }
 
         if (showExpanded && windowList) {
@@ -993,6 +1202,69 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 transport(IslandHit::MediaPrevious, center - 60, track.canPrevious);
                 transport(IslandHit::MediaPlayPause, center, track.canPlayPause);
                 transport(IslandHit::MediaNext, center + 60, track.canNext);
+            }
+        } else if (showExpanded && notifications) {
+            const auto state = settings_.showNotifications && notifications_ ? notifications_->status : NotificationStatus::Off;
+            const float listTop = bodyTop + notificationHeader;
+            drawText(strings.notifications, {content.x + 4, bodyTop, content.width - 122, 29}, color.ink, 15, FontStyleBold);
+            if (settings_.showNotifications && state != NotificationStatus::Requesting) {
+                button({IslandHit::DisableNotifications}, {content.right() - 105, bodyTop, 105, 29},
+                       strings.disableNotifications, false);
+            }
+            if (settings_.showNotifications) {
+                if (settings_.quietNotifications) {
+                    const auto status = std::wstring(strings.quietNotifications) + L" · " + strings.mutedNotifications +
+                                        L" " + std::to_wstring(mutedCount_);
+                    drawText(status, {content.x + 4, bodyTop + 28, content.width - (visibleRows ? 130 : 8), 24},
+                             color.accent, 12, FontStyleBold);
+                }
+                if (visibleRows) {
+                    button({IslandHit::ClearNotifications}, {content.right() - 122, bodyTop + 28, 122, 26},
+                           strings.clearNotifications, false);
+                }
+            }
+
+            if (visibleRows) {
+                for (int row = 0; row < visibleRows; ++row) {
+                    const int index = firstRow_ + row;
+                    const auto& item = notifications_->items[index];
+                    const IslandHit action{IslandHit::NotificationRow, index};
+                    const Box card{content.x, listTop + notificationRowHeight * row, content.width, notificationRowHeight - 6};
+                    fill(graphics, card, 13, hover_ == action ? color.hover : color.tile);
+                    bellGlyph(graphics, card.x + 20, card.y + 30, 0.86f, color.accent);
+                    const float x = card.x + 37;
+                    const Box dismiss{card.right() - 34, card.y + 18, 27, 28};
+                    dismissButton({IslandHit::DismissNotification, index}, dismiss);
+                    const float width = card.width - 80;
+                    const float sourceY = card.y + (item.title.empty() ? 22 : 4);
+                    drawText(notificationName(item), {x, sourceY, width, 18}, color.secondary, 11);
+                    drawText(item.title, {x, card.y + 21, width, 22}, color.ink, 14, FontStyleBold);
+                    drawText(item.body, {x, card.y + 42, width, 19}, color.secondary, 12);
+                    if (!item.appId.empty()) hit(action, card);
+                }
+                scrollIndicator(listTop);
+            } else {
+                const wchar_t* message = strings.notificationsOff;
+                switch (state) {
+                case NotificationStatus::Off:
+                case NotificationStatus::PermissionRequired: break;
+                case NotificationStatus::Denied: message = strings.notificationsDenied; break;
+                case NotificationStatus::Unavailable: message = strings.notificationsUnavailable; break;
+                case NotificationStatus::Requesting: message = strings.notificationsRequesting; break;
+                case NotificationStatus::Loading: message = strings.notificationsLoading; break;
+                case NotificationStatus::Ready: message = strings.notificationsEmpty; break;
+                }
+                const bool canRequest = state == NotificationStatus::Off || state == NotificationStatus::PermissionRequired ||
+                                        state == NotificationStatus::Denied || state == NotificationStatus::Unavailable;
+                const Box textBox{content.x + 8, listTop + 1, content.width - 16, canRequest ? 47.0f : 71.0f};
+                drawText(message, textBox, color.secondary, 13, FontStyleRegular, StringAlignmentCenter, true);
+                if (canRequest) {
+                    const Box action{content.x + (content.width - 164) / 2, listTop + 48, 164, 32};
+                    const bool denied = state == NotificationStatus::Denied;
+                    fill(graphics, action, 16, color.tile);
+                    button({denied ? IslandHit::NotificationSettings : IslandHit::EnableNotifications}, action,
+                           denied ? strings.windowsSettings : strings.enableNotifications, false);
+                }
             }
         } else if (showExpanded && settingsOpen_) {
             const float x = content.x;
@@ -1180,7 +1452,6 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                     colorButton(IslandSettingsDetail::TextColor, formTop + 73, strings.textColor, islandInk.ToCOLORREF(), textDescription);
                     range({IslandHit::Opacity}, formTop + 106, strings.opacity, settings_.opacity, minimumOpacity, 100);
                     settingsLink(IslandSettingsDetail::Fonts, formTop + 159, strings.font, islandFonts[settings_.fontIndex]);
-                    preview(formTop + 203);
                 } else {
                     settingsLink(IslandSettingsDetail::AppDisplay, formTop, strings.appDisplay,
                                  strings.windowModeNames[static_cast<std::size_t>(settings_.windowMode)]);
@@ -1198,6 +1469,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                     toggle({IslandHit::AutoMinimize}, formTop + 83, strings.autoMinimize, settings_.autoMinimize);
                     toggle({IslandHit::ShowMixer}, formTop + 117, strings.showMixer, settings_.showMixer);
                     toggle({IslandHit::ShowCompact}, formTop + 151, strings.showCompact, settings_.showCompact);
+                    toggle({IslandHit::HideWindowsBanners}, formTop + 185, strings.hideWindowsBanners, settings_.hideWindowsBanners);
                 }
             }
             graphics.DrawLine(&rule, content.x, content.bottom(), content.right(), content.bottom());

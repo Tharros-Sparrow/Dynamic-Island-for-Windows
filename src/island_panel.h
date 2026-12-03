@@ -6,9 +6,11 @@ constexpr UINT islandCommandMessage = WM_APP + 4;
 constexpr UINT islandColorMessage = WM_APP + 5;
 
 enum class IslandCommand : WORD {
-    Open, Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
+    Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
     Opacity, Size, Edge, Alignment, Font, Theme, WindowMode, Language, Volume,
-    MediaPrevious, MediaPlayPause, MediaNext, MediaSeek
+    MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, EnableNotifications, DisableNotifications, NotificationSettings,
+    ToggleQuietNotifications, ClearNotifications, DismissNotification, OpenNotificationApp, OpenNotificationBanner,
+    DismissNotificationBanner, HideWindowsBanners
 };
 
 class IslandPanel {
@@ -22,7 +24,11 @@ public:
     bool settingsOpen() const { return view_.settingsOpen(); }
     IslandSettingsDetail settingsDetail() const { return view_.settingsDetail(); }
     const WindowEntry* entry(int index) const { return view_.entry(index); }
+    const AppNotification* notification(int index) const { return view_.notification(index); }
+    const AppNotification* notificationBanner() const { return view_.banner(); }
+    std::span<const AppNotification> notificationItems() const { return view_.notificationItems(); }
     bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
+    bool notificationsOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Notifications; }
     const MediaTrack* openMediaTrack() const {
         return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Media ? view_.media() : nullptr;
     }
@@ -37,6 +43,11 @@ public:
     void setSettings(const IslandSettings& settings);
     void setLevels(const std::vector<AudioLevel>& levels);
     void setMedia(std::shared_ptr<const MediaTrack> track);
+    void setBatteries(std::shared_ptr<const std::vector<WirelessBattery>> batteries);
+    void setNotifications(std::shared_ptr<const NotificationSnapshot> snapshot);
+    void setMutedCount(std::size_t count);
+    void dismissBanner();
+    void announce(const AppNotification& item);
     void setExpanded(bool expanded);
     void showSettings(bool open);
 
@@ -45,9 +56,13 @@ private:
     LRESULT handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     RECT edgeZone() const;
     void render();
+    void clearBanner();
     void command(IslandCommand action, int value = 0) const;
     void applyColor(COLORREF color) const;
     void changeTab(IslandTab tab);
+    void scheduleTabHover(IslandHit hit);
+    void cancelTabHover();
+    void applyTabHover(POINT point);
     void beginSliderDrag(IslandHit hit, POINT point);
     void moveSlider(POINT point);
     void endSliderDrag(bool releaseCapture = true);
@@ -60,8 +75,14 @@ private:
     std::wstring tooltipText_;
     std::wstring volumeTarget_;
     IslandHit drag_;
+    IslandHit::Kind pressedNotificationAction_{IslandHit::None};
+    std::optional<NotificationKey> pressedNotification_;
     IslandSliderTrack dragTrack_{};
     int dragValue_{-1};
+    ULONGLONG bannerUntil_{};
+    IslandHit hoverTab_;
+    ULONGLONG tabHoverAt_{};
+    ULONGLONG bellClickUntil_{};
     RECT workArea_{};
     RECT monitorArea_{};
     bool layoutChanged_{true};

@@ -31,6 +31,9 @@ struct IslandSettings {
     bool autoMinimize{};
     bool showMixer{true};
     bool showCompact{true};
+    bool showNotifications{};
+    bool hideWindowsBanners{true};
+    bool quietNotifications{};
     Language language{Language::Russian};
     int themeIndex{};
     COLORREF themeBackground{CLR_INVALID};

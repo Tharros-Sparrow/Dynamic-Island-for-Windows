@@ -1,17 +1,11 @@
 #pragma once
 
-#include <inspectable.h>
-#include <winstring.h>
+#include "winrt_abi.h"
 
 // MinGW does not ship Windows.Media.Control. These vtable prefixes match the Windows SDK's WinRT IDL.
 namespace media_abi {
 
-template<class T>
-struct AsyncOperation : IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE put_Completed(IUnknown*) = 0;
-    virtual HRESULT STDMETHODCALLTYPE get_Completed(IUnknown**) = 0;
-    virtual HRESULT STDMETHODCALLTYPE GetResults(T*) = 0;
-};
+using winrt_abi::AsyncOperation;
 
 struct DoubleReference : IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_Value(double*) = 0;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Dynamic-Island-for-Windows VERSION 0.3.0 LANGUAGES CXX)
+project(Dynamic-Island-for-Windows VERSION 0.4.0 LANGUAGES CXX)
 
 if(NOT WIN32)
     message(FATAL_ERROR "Dynamic-Island-for-Windows requires Windows.")
@@ -8,23 +8,30 @@ endif()
 enable_language(RC)
 
 configure_file(src/app.rc.in app.rc @ONLY)
-configure_file(src/app.manifest app.manifest COPYONLY)
+configure_file(src/app.manifest.in app.manifest @ONLY)
 
 add_executable(${PROJECT_NAME} WIN32
     src/main.cpp
     src/audio_mixer.cpp
+    src/bloody_osd.cpp
+    src/bloody_receiver.cpp
     src/island_panel.cpp
     src/island_view.cpp
     src/media_player.cpp
+    src/notification_inbox.cpp
     src/settings.cpp
+    src/vendor_batteries.cpp
+    src/windows_banners.cpp
     src/window_manager.cpp
+    src/wireless_batteries.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/app.rc"
 )
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00
 )
-target_link_libraries(${PROJECT_NAME} PRIVATE user32 gdi32 gdiplus dwmapi shell32 ole32 uuid comctl32 runtimeobject shcore)
+target_link_libraries(${PROJECT_NAME} PRIVATE user32 gdi32 gdiplus dwmapi shell32 ole32 uuid comctl32 runtimeobject shcore
+    cfgmgr32 bluetoothapis bthprops hid oleaut32 advapi32)
 
 if(MSVC)
     set_property(TARGET ${PROJECT_NAME} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

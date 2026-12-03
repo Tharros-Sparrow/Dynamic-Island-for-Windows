@@ -1,14 +1,19 @@
 #include "island_panel.h"
+#include "windows_banners.h"
 
 #include <objbase.h>
 #include <objidl.h>
+#include <roapi.h>
 #include <gdiplus.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <windowsx.h>
 
 #include <algorithm>
 #include <memory>
+#include <set>
+#include <utility>
 
 namespace {
 
@@ -52,6 +57,37 @@ void returnFocus(WindowId window) {
         !IsIconic(applicationWindow(window.handle))) {
         SetForegroundWindow(window.handle);
     }
+}
+
+bool openNotificationSource(HWND owner, const AppNotification& item) {
+    if (item.appId.empty() || item.appId.find_first_of(L"\\/:\r\n") != std::wstring::npos) return false;
+    const std::wstring target = L"shell:AppsFolder\\" + item.appId;
+    PIDLIST_ABSOLUTE path{};
+    if (FAILED(SHParseDisplayName(target.c_str(), nullptr, &path, 0, nullptr))) return false;
+    SHELLEXECUTEINFOW launch{};
+    launch.cbSize = sizeof(launch);
+    launch.fMask = SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI;
+    launch.hwnd = owner;
+    launch.lpIDList = path;
+    launch.nShow = SW_SHOWNORMAL;
+    const bool opened = ShellExecuteExW(&launch) != FALSE;
+    CoTaskMemFree(path);
+    return opened;
+}
+
+std::int64_t notificationClock() {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    return (static_cast<std::int64_t>(now.dwHighDateTime) << 32) | now.dwLowDateTime;
+}
+
+const AppNotification* newNotification(const NotificationSnapshot* previous, const NotificationSnapshot& current) {
+    if (!previous || previous->status != NotificationStatus::Ready || current.status != NotificationStatus::Ready ||
+        current.items.empty()) return nullptr;
+    const auto& item = current.items.front();
+    if (previous->items.empty()) return &item;
+    const auto& last = previous->items.front();
+    return item.created > last.created || (item.created == last.created && item.id > last.id) ? &item : nullptr;
 }
 
 class App {
@@ -113,6 +149,13 @@ private:
     IslandSettings settings_{IslandSettings::load()};
     AudioMixer mixer_;
     MediaPlayer media_;
+    WirelessBatteries batteries_;
+    NotificationInbox notifications_;
+    WindowsBanners windowsBanners_;
+    std::shared_ptr<const NotificationSnapshot> notificationSnapshot_;
+    std::int64_t notificationBannerAfter_{};
+    std::int64_t quietSince_{notificationClock()};
+    std::set<NotificationKey> mutedNotifications_;
 };
 
 App::~App() {
@@ -122,6 +165,7 @@ App::~App() {
 }
 
 bool App::start(HINSTANCE instance) {
+    windowsBanners_.restore();
     instance_ = instance;
     icon_ = LoadIconW(nullptr, IDI_APPLICATION);
     WNDCLASSW type{};
@@ -153,6 +197,7 @@ bool App::start(HINSTANCE instance) {
     if (waitForFocusAfterRecovery_) {
         foreground_ = GetForegroundWindow();
     }
+    notifications_.setEnabled(settings_.showNotifications);
     refresh();
     return true;
 }
@@ -246,11 +291,31 @@ void App::refresh() {
                          !returning_ && now >= stableAfter_;
     windows_.refresh(foreground, snapshot, collect, returning_);
     const auto track = media_.track();
+    const auto batteryLevels = batteries_.snapshot();
+    notifications_.checkPermissionRequest();
+    const auto notificationSnapshot = notifications_.snapshot();
+    windowsBanners_.update(settings_.quietNotifications ||
+        (settings_.showNotifications && settings_.hideWindowsBanners && notificationSnapshot->status == NotificationStatus::Ready));
+    if (settings_.quietNotifications && notificationSnapshot_ != notificationSnapshot) {
+        for (const auto& key : notificationSnapshot->keys) {
+            if (key.created >= quietSince_) mutedNotifications_.insert(key);
+        }
+    }
     for (auto& [monitor, display] : snapshot) {
         auto& screen = screens_.at(monitor);
         screen.visibleWindow = display.visibleWindow;
         screen.panel->update(std::move(display), animate_, settings_);
         screen.panel->setMedia(track);
+        screen.panel->setBatteries(batteryLevels);
+        screen.panel->setNotifications(notificationSnapshot);
+        screen.panel->setMutedCount(mutedNotifications_.size());
+    }
+    if (notificationSnapshot_ != notificationSnapshot) {
+        const auto previous = std::exchange(notificationSnapshot_, notificationSnapshot);
+        const auto* incoming = newNotification(previous.get(), *notificationSnapshot);
+        if (incoming && incoming->created > notificationBannerAfter_ && !settings_.quietNotifications && !open_ && !menuOpen_) {
+            if (auto* panel = panelAt(cursorPosition())) panel->announce(*incoming);
+        }
     }
     refreshMixer();
 }
@@ -379,6 +444,9 @@ void App::refreshMixer(bool force) {
 void App::changeSettings(const IslandSettings& settings) {
     if (settings_ != settings) {
         const bool policyChanged = settings_.autoMinimize != settings.autoMinimize;
+        if (settings_.showNotifications != settings.showNotifications) {
+            notifications_.setEnabled(settings.showNotifications);
+        }
         settings_ = settings;
         saveSettingsAt_ = GetTickCount64() + 450;
         for (auto& [monitor, screen] : screens_) {
@@ -407,7 +475,6 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
     }
     auto& panel = *from->second.panel;
     switch (action) {
-    case IslandCommand::Open: openPanel(panel); break;
     case IslandCommand::Close:
         if (open_ == &panel) {
             closePanel(true);
@@ -433,6 +500,66 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
     case IslandCommand::TabChanged:
         refreshMixer(true);
         break;
+    case IslandCommand::NotificationSettings:
+        if (open_ == &panel && panel.notificationsOpen()) {
+            ShellExecuteW(panel.handle(), L"open", L"ms-settings:privacy-notifications", nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        break;
+    case IslandCommand::ToggleQuietNotifications: {
+        auto settings = settings_;
+        settings.quietNotifications = !settings.quietNotifications;
+        mutedNotifications_.clear();
+        if (settings.quietNotifications) quietSince_ = notificationClock();
+        else notificationBannerAfter_ = notificationClock();
+        changeSettings(settings);
+        for (auto& [monitor, screen] : screens_) screen.panel->setMutedCount(0);
+        refresh();
+        break;
+    }
+    case IslandCommand::ClearNotifications:
+        if (open_ == &panel && panel.notificationsOpen()) {
+            std::vector<NotificationKey> keys;
+            for (const auto& item : panel.notificationItems()) keys.push_back(item.key());
+            notifications_.dismiss(keys);
+        }
+        break;
+    case IslandCommand::OpenNotificationApp:
+    case IslandCommand::OpenNotificationBanner:
+        if (const auto* item = action == IslandCommand::OpenNotificationBanner ? panel.notificationBanner() :
+            open_ == &panel && panel.notificationsOpen() ? panel.notification(index) : nullptr) {
+            if (openNotificationSource(panel.handle(), *item)) {
+                if (action == IslandCommand::OpenNotificationBanner) panel.dismissBanner();
+            } else {
+                const auto& strings = interfaceText(settings_.language);
+                MessageBoxW(panel.handle(), strings.openNotificationFailed, strings.notifications, MB_OK | MB_ICONINFORMATION);
+            }
+        }
+        break;
+    case IslandCommand::DismissNotification:
+        if (open_ == &panel && panel.notificationsOpen()) {
+            if (const auto* item = panel.notification(index)) {
+                const std::array keys{item->key()};
+                notifications_.dismiss(keys);
+            }
+        }
+        break;
+    case IslandCommand::DismissNotificationBanner:
+        if (const auto* item = panel.notificationBanner()) {
+            const std::array keys{item->key()};
+            notifications_.dismiss(keys);
+            panel.dismissBanner();
+        }
+        break;
+    case IslandCommand::EnableNotifications:
+    case IslandCommand::DisableNotifications:
+        if (open_ == &panel && panel.notificationsOpen()) {
+            auto settings = settings_;
+            settings.showNotifications = action == IslandCommand::EnableNotifications;
+            changeSettings(settings);
+            if (settings.showNotifications) notifications_.requestAccess();
+            refresh();
+        }
+        break;
     case IslandCommand::MediaPrevious:
     case IslandCommand::MediaPlayPause:
     case IslandCommand::MediaNext:
@@ -456,6 +583,7 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
     case IslandCommand::AutoMinimize:
     case IslandCommand::ShowMixer:
     case IslandCommand::ShowCompact:
+    case IslandCommand::HideWindowsBanners:
     case IslandCommand::Language: {
         auto settings = settings_;
         switch (action) {
@@ -488,6 +616,9 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             break;
         case IslandCommand::ShowCompact:
             settings.showCompact = !settings.showCompact;
+            break;
+        case IslandCommand::HideWindowsBanners:
+            settings.hideWindowsBanners = !settings.hideWindowsBanners;
             break;
         case IslandCommand::Language:
             settings.language = index == 1 ? Language::English : Language::Russian;
@@ -583,6 +714,7 @@ void App::shutdown() {
         Shell_NotifyIconW(NIM_DELETE, &item);
     }
     windows_.restoreAll();
+    windowsBanners_.restore();
     open_ = nullptr;
     screens_.clear();
 }
@@ -650,8 +782,10 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
             }
         }
         return 0;
-    case WM_DISPLAYCHANGE:
     case WM_DEVICECHANGE:
+        batteries_.refresh();
+        [[fallthrough]];
+    case WM_DISPLAYCHANGE:
     case WM_SETTINGCHANGE:
         PostMessageW(host_, updateMessage, 1, 0);
         return 0;
@@ -671,6 +805,12 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
     case WM_DESTROY:
         shutdown();
         PostQuitMessage(0);
+        return 0;
+    case WM_ENDSESSION:
+        if (wParam) {
+            stopped_ = true;
+            windowsBanners_.restore();
+        }
         return 0;
     case WM_NCDESTROY:
         host_ = nullptr;
@@ -726,9 +866,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
 
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const HRESULT winrt = RoInitialize(RO_INIT_SINGLETHREADED);
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES};
     InitCommonControlsEx(&controls);
     const int result = run(instance);
+    if (SUCCEEDED(winrt)) {
+        RoUninitialize();
+    }
     if (SUCCEEDED(com)) {
         CoUninitialize();
     }
