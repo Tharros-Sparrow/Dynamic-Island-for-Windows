@@ -74,11 +74,16 @@ void IslandPanel::setMonitorInfo(HMONITOR monitor, const MONITORINFO& info) {
         SetWindowPos(window_, nullptr, anchor.x, anchor.y, 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
+    endLayoutDrag(false);
 }
 
 RECT IslandPanel::edgeZone() const {
     const UINT dpi = std::max(96u, GetDpiForWindow(window_));
-    const SIZE size{std::min<LONG>(MulDiv(200, dpi, 96), workArea_.right - workArea_.left), MulDiv(8, dpi, 96)};
+    const LONG length = MulDiv(200, dpi, 96);
+    const LONG depth = MulDiv(8, dpi, 96);
+    const bool vertical = isSideEdge(view_.edge());
+    const SIZE size{std::min(vertical ? depth : length, workArea_.right - workArea_.left),
+                    std::min(vertical ? length : depth, workArea_.bottom - workArea_.top)};
     const POINT anchor = view_.position(workArea_, size);
     return {anchor.x, anchor.y, anchor.x + size.cx, anchor.y + size.cy};
 }
@@ -94,9 +99,13 @@ bool IslandPanel::inRevealZone(POINT point) const {
         if (hit == IslandHit::Expand) return true;
     }
     const RECT zone = edgeZone();
-    const LONG depth = zone.bottom - zone.top;
-    const LONG outerTop = view_.atBottom() ? monitorArea_.bottom - depth : monitorArea_.top;
-    const RECT outerZone{zone.left, outerTop, zone.right, outerTop + depth};
+    RECT outerZone = zone;
+    switch (view_.edge()) {
+    case IslandEdge::Top: OffsetRect(&outerZone, 0, monitorArea_.top - zone.top); break;
+    case IslandEdge::Bottom: OffsetRect(&outerZone, 0, monitorArea_.bottom - zone.bottom); break;
+    case IslandEdge::Left: OffsetRect(&outerZone, monitorArea_.left - zone.left, 0); break;
+    case IslandEdge::Right: OffsetRect(&outerZone, monitorArea_.right - zone.right, 0); break;
+    }
     return PtInRect(&zone, point) || PtInRect(&outerZone, point);
 }
 
@@ -111,9 +120,15 @@ bool IslandPanel::containsPointer(POINT point) const {
     if (PtInRect(&panel, point) || inRevealZone(point)) {
         return true;
     }
+    if (!PtInRect(&monitorArea_, point)) return false;
     const RECT zone = edgeZone();
-    return PtInRect(&monitorArea_, point) && point.x >= zone.left && point.x < zone.right &&
-           (view_.atBottom() ? point.y >= panel.bottom : point.y < panel.top);
+    switch (view_.edge()) {
+    case IslandEdge::Top: return point.x >= zone.left && point.x < zone.right && point.y < panel.top;
+    case IslandEdge::Bottom: return point.x >= zone.left && point.x < zone.right && point.y >= panel.bottom;
+    case IslandEdge::Left: return point.y >= zone.top && point.y < zone.bottom && point.x < panel.left;
+    case IslandEdge::Right: return point.y >= zone.top && point.y < zone.bottom && point.x >= panel.right;
+    }
+    return false;
 }
 
 void IslandPanel::update(MonitorWindows windows, bool animate, const IslandSettings& settings) {
@@ -127,7 +142,7 @@ void IslandPanel::update(MonitorWindows windows, bool animate, const IslandSetti
     }
     animate_ = animate;
     fullScreen_ = fullScreen;
-    if (view_.hasBanner() && (fullScreen_ || !view_.canShowBanner())) clearBanner();
+    if (view_.hasBanner() && (fullScreen_ || !view_.canKeepBanner())) clearBanner();
     if (layoutChanged_ || stateChanged || (view_.expanded() ? entriesChanged : countChanged)) {
         render();
     }
@@ -135,7 +150,7 @@ void IslandPanel::update(MonitorWindows windows, bool animate, const IslandSetti
 
 void IslandPanel::setSettings(const IslandSettings& settings) {
     if (view_.setSettings(settings)) {
-        if (view_.hasBanner() && !view_.canShowBanner()) clearBanner();
+        if (view_.hasBanner() && !view_.canKeepBanner()) clearBanner();
         hideTooltip();
         render();
     }
@@ -202,7 +217,7 @@ void IslandPanel::dismissBanner() {
 }
 
 void IslandPanel::announce(const AppNotification& item) {
-    if (fullScreen_ || !view_.canShowBanner() || !SetTimer(window_, bannerTimer, bannerDuration, nullptr)) return;
+    if (fullScreen_ || !view_.canShowBanner(item) || !SetTimer(window_, bannerTimer, bannerDuration, nullptr)) return;
     bannerUntil_ = GetTickCount64() + bannerDuration;
     hideTooltip();
     view_.showBanner(item);
@@ -217,6 +232,7 @@ void IslandPanel::clearBanner() {
 
 void IslandPanel::setExpanded(bool expanded) {
     cancelTabHover();
+    endLayoutDrag(false);
     endSliderDrag();
     hideTooltip();
     if (view_.hasBanner()) clearBanner();
@@ -227,6 +243,7 @@ void IslandPanel::setExpanded(bool expanded) {
 void IslandPanel::showSettings(bool open) {
     if (view_.expanded() && view_.settingsOpen() != open) {
         cancelTabHover();
+        endLayoutDrag(false);
         endSliderDrag();
         hideTooltip();
         view_.setSettingsOpen(open);
@@ -313,6 +330,64 @@ void IslandPanel::applyTabHover(POINT point) {
     changeTab(target.kind == IslandHit::Tab ? static_cast<IslandTab>(target.index) : IslandTab::Notifications);
 }
 
+void IslandPanel::beginLayoutDrag(IslandHit hit, POINT point) {
+    RECT frame{};
+    POINT pointer = point;
+    if (!GetWindowRect(window_, &frame) || frame.right <= frame.left || !ClientToScreen(window_, &pointer)) return;
+
+    LayoutDrag drag{hit, pointer, frame};
+    if (hit.kind == IslandHit::ResizeIsland) {
+        const float width = static_cast<float>(frame.right - frame.left);
+        const float pivotDistance = std::max(0.25f, std::abs(point.x / width - view_.horizontalAnchor()));
+        drag.startScale = view_.renderedScale() * 9600 / std::max(96u, GetDpiForWindow(window_));
+        drag.percentPerPixel = hit.index * drag.startScale / (width * pivotDistance);
+    }
+    hideTooltip();
+    SetCapture(window_);
+    if (GetCapture() == window_) layoutDrag_ = drag;
+}
+
+void IslandPanel::moveLayoutDrag(POINT point) {
+    if (!layoutDrag_ || !ClientToScreen(window_, &point)) return;
+    auto& drag = *layoutDrag_;
+    const LONG dx = point.x - drag.start.x;
+    const LONG dy = point.y - drag.start.y;
+    const bool resizing = drag.action.kind == IslandHit::ResizeIsland;
+    if (!drag.moved && std::abs(dx) < GetSystemMetrics(SM_CXDRAG) &&
+        (resizing || std::abs(dy) < GetSystemMetrics(SM_CYDRAG))) return;
+
+    drag.moved = true;
+    if (resizing) {
+        const int percent = std::clamp(static_cast<int>(std::lround(drag.startScale + dx * drag.percentPerPixel)),
+                                       minimumScale, maximumScale);
+        if (percent == drag.scalePercent) return;
+        drag.scalePercent = percent;
+        view_.setResizePreview(percent);
+    } else {
+        view_.setMovePreview(POINT{drag.frame.left + dx, drag.frame.top + dy});
+    }
+    render();
+}
+
+void IslandPanel::endLayoutDrag(bool commit, bool releaseCapture) {
+    if (!layoutDrag_) return;
+    const auto drag = *std::exchange(layoutDrag_, std::nullopt);
+    const IslandEdge edge = view_.dropEdge();
+    view_.setMovePreview(std::nullopt);
+    view_.setResizePreview(std::nullopt);
+    if (releaseCapture && GetCapture() == window_) ReleaseCapture();
+    if (!drag.moved) return;
+
+    if (commit && drag.action.kind == IslandHit::ResizeIsland) {
+        command(IslandCommand::Size, drag.scalePercent);
+    } else if (commit) {
+        const float alongEdge = isSideEdge(edge) ? view_.verticalAnchor() : view_.horizontalAnchor();
+        const int position = static_cast<int>(std::lround(alongEdge * edgePositionSteps));
+        command(IslandCommand::Place, position * islandEdgeCount + static_cast<int>(edge));
+    }
+    render();
+}
+
 void IslandPanel::beginSliderDrag(IslandHit hit, POINT point) {
     const auto track = view_.sliderTrack(hit);
     POINT origin{};
@@ -341,8 +416,7 @@ void IslandPanel::moveSlider(POINT point) {
     const float fraction = std::clamp((static_cast<float>(point.x) - dragTrack_.left) / (dragTrack_.right - dragTrack_.left),
                                       0.0f, 1.0f);
     const int steps = drag_.kind == IslandHit::ColorChannel ? 255 :
-                      drag_.kind == IslandHit::MediaSeek ? mediaSeekSteps :
-                      drag_.kind == IslandHit::Size ? maximumScale - minimumScale : 100;
+                      drag_.kind == IslandHit::MediaSeek ? mediaSeekSteps : 100;
     const int value = static_cast<int>(std::lround(fraction * static_cast<float>(steps)));
     if (value == dragValue_) {
         return;
@@ -355,7 +429,6 @@ void IslandPanel::moveSlider(POINT point) {
         render();
         break;
     case IslandHit::Opacity: command(IslandCommand::Opacity, value); break;
-    case IslandHit::Size: command(IslandCommand::Size, minimumScale + value); break;
     case IslandHit::ColorChannel: {
         const int shift = drag_.index * 8;
         const COLORREF mask = 0xffu << shift;
@@ -431,8 +504,24 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         break;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) == HTCLIENT) {
+            POINT pointer{};
+            if (GetCursorPos(&pointer) && ScreenToClient(window, &pointer)) {
+                const auto action = layoutDrag_ ? layoutDrag_->action.kind : view_.hitTest(pointer).kind;
+                if (action == IslandHit::MoveIsland || action == IslandHit::ResizeIsland) {
+                    SetCursor(LoadCursorW(nullptr, action == IslandHit::MoveIsland ? IDC_SIZEALL : IDC_SIZEWE));
+                    return TRUE;
+                }
+            }
+        }
+        break;
     case WM_MOUSEMOVE: {
         const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (layoutDrag_) {
+            moveLayoutDrag(point);
+            return 0;
+        }
         if (drag_.kind != IslandHit::None) {
             moveSlider(point);
             return 0;
@@ -448,6 +537,7 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
                                  hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::NotificationBanner ||
                                  hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotificationBanner ||
                                  hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow ||
+                                 (isSideEdge(view_.edge()) && hit.kind == IslandHit::Tab) ||
                                  (view_.iconsOnly() && hit.kind == IslandHit::Window);
             const DWORD flags = TME_LEAVE | (showTip ? TME_HOVER : 0);
             TRACKMOUSEEVENT track{sizeof(track), flags, window, 450};
@@ -464,6 +554,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         const auto hit = view_.hitTest(point);
         if (hit.kind == IslandHit::Gear) {
             showTooltip(view_.labels().settings, point);
+        } else if (hit.kind == IslandHit::Tab && isSideEdge(view_.edge())) {
+            showTooltip(view_.tabLabel(static_cast<IslandTab>(hit.index)), point);
         } else if (hit.kind == IslandHit::PanelPin) {
             showTooltip(pinned() ? view_.labels().unpinPanel : view_.labels().pinPanel, point);
         } else if (hit.kind == IslandHit::Pin) {
@@ -482,13 +574,15 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         } else if (hit.kind == IslandHit::MediaNext) {
             showTooltip(view_.labels().nextTrack, point);
         } else if (hit.kind == IslandHit::NotificationTab) {
-            showTooltip(view_.notificationBellHint(), point);
+            const auto hint = view_.notificationBellHint();
+            showTooltip(isSideEdge(view_.edge()) ? std::wstring(view_.tabLabel(IslandTab::Notifications)) + L"\r\n" + hint : hint, point);
         } else if (hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow) {
             showTooltip(view_.batteryHint(hit.index), point);
         } else if (hit.kind == IslandHit::NotificationBanner) {
             showTooltip(view_.labels().openNotificationApp, point);
         } else if (hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::DismissNotificationBanner) {
-            showTooltip(view_.labels().dismissNotification, point);
+            const auto* item = hit.kind == IslandHit::DismissNotification ? view_.notification(hit.index) : view_.banner();
+            showTooltip(item && item->isLocal() ? view_.labels().dismiss : view_.labels().dismissNotification, point);
         } else if (hit.kind == IslandHit::NotificationRow) {
             if (const auto* notification = view_.notification(hit.index)) {
                 std::wstring preview = notification->title;
@@ -543,7 +637,9 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             hit.kind != IslandHit::DismissNotificationBanner) {
             SetForegroundWindow(window);
         }
-        if (hit.kind == IslandHit::Opacity || hit.kind == IslandHit::Volume || hit.kind == IslandHit::Size ||
+        if (hit.kind == IslandHit::MoveIsland || hit.kind == IslandHit::ResizeIsland) {
+            beginLayoutDrag(hit, point);
+        } else if (hit.kind == IslandHit::Opacity || hit.kind == IslandHit::Volume ||
             hit.kind == IslandHit::ColorChannel || hit.kind == IslandHit::MediaSeek) {
             beginSliderDrag(hit, point);
         }
@@ -554,6 +650,11 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         const auto pressed = pressedNotification_;
         pressedNotification_.reset();
         const auto pressedAction = std::exchange(pressedNotificationAction_, IslandHit::None);
+        if (layoutDrag_) {
+            moveLayoutDrag(point);
+            endLayoutDrag(true);
+            return 0;
+        }
         if (drag_.kind != IslandHit::None) {
             moveSlider(point);
             if (drag_.kind == IslandHit::MediaSeek && dragValue_ >= 0) {
@@ -612,9 +713,6 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         case IslandHit::Theme: command(IslandCommand::Theme, hit.index); break;
         case IslandHit::Swatch: applyColor(view_.swatches()[hit.index]); break;
         case IslandHit::AutomaticTextColor: applyColor(CLR_INVALID); break;
-        case IslandHit::Edge: command(IslandCommand::Edge, hit.index); break;
-        case IslandHit::Alignment: command(IslandCommand::Alignment, hit.index); break;
-        case IslandHit::SizePreset: command(IslandCommand::Size, islandScalePresets[hit.index]); break;
         case IslandHit::Font: command(IslandCommand::Font, hit.index); break;
         case IslandHit::WindowMode: command(IslandCommand::WindowMode, hit.index); break;
         case IslandHit::Language: command(IslandCommand::Language, hit.index); break;
@@ -626,6 +724,7 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         return 0;
     }
     case WM_CAPTURECHANGED:
+        endLayoutDrag(false, false);
         endSliderDrag(false);
         return 0;
     case WM_CANCELMODE:
@@ -633,9 +732,14 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         bellClickUntil_ = 0;
         pressedNotification_.reset();
         pressedNotificationAction_ = IslandHit::None;
+        endLayoutDrag(false);
         endSliderDrag();
         return 0;
     case WM_RBUTTONUP:
+        if (layoutDrag_) {
+            endLayoutDrag(false);
+            return 0;
+        }
         command(IslandCommand::Menu);
         return 0;
     case WM_MOUSEWHEEL:
@@ -649,6 +753,10 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         }
         return 0;
     case WM_KEYDOWN:
+        if (layoutDrag_ && wParam == VK_ESCAPE) {
+            endLayoutDrag(false);
+            return 0;
+        }
         if (view_.expanded()) {
             if (wParam == VK_ESCAPE) {
                 if (view_.settingsDetail() != IslandSettingsDetail::Overview) {
@@ -682,6 +790,7 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         }
         return 0;
     case WM_DPICHANGED:
+        endLayoutDrag(false);
         PostMessageW(window, redrawMessage, 0, 0);
         return 0;
     case redrawMessage:

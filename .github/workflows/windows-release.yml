@@ -51,6 +51,7 @@ jobs:
         with:
           name: ${{ env.PACKAGE_NAME }}.zip
           path: dist
+          skip-decompress: true
 
       - name: Publish to GitHub Releases
         shell: pwsh
@@ -59,15 +60,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $assetName = "${env:PACKAGE_NAME}.zip"
+          $assetPath = Join-Path $env:GITHUB_WORKSPACE "dist/$assetName"
+          if (-not (Test-Path -LiteralPath $assetPath -PathType Leaf)) {
+              throw "Release ZIP not found at $assetPath"
+          }
+
           $releaseJson = gh release view $env:GITHUB_REF_NAME --json isDraft,assets 2>$null
           if ($LASTEXITCODE -ne 0) {
-              gh release create $env:GITHUB_REF_NAME "dist/$assetName" --verify-tag --generate-notes
+              gh release create $env:GITHUB_REF_NAME $assetPath --verify-tag --generate-notes
               exit $LASTEXITCODE
           }
 
           $release = $releaseJson | ConvertFrom-Json
           if ($assetName -notin $release.assets.name) {
-              gh release upload $env:GITHUB_REF_NAME "dist/$assetName"
+              gh release upload $env:GITHUB_REF_NAME $assetPath
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if ($release.isDraft) {

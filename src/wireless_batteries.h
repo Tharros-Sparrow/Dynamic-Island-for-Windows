@@ -5,12 +5,18 @@
 #include <vector>
 
 enum class WirelessDeviceKind { Generic, Headphones, Mouse };
+enum class BatteryCharge { Normal, Low, Critical };
+
+constexpr BatteryCharge batteryCharge(int percent) {
+    return percent < 20 ? BatteryCharge::Critical : percent < 30 ? BatteryCharge::Low : BatteryCharge::Normal;
+}
 
 struct WirelessBattery {
     std::wstring name;
     int percent{};
     bool approximate{};
     WirelessDeviceKind kind{WirelessDeviceKind::Generic};
+    std::wstring id{};
     bool operator==(const WirelessBattery&) const = default;
 };
 

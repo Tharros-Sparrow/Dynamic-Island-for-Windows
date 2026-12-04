@@ -8,10 +8,12 @@
 #include <vector>
 
 enum class NotificationStatus { Off, Requesting, Loading, PermissionRequired, Denied, Unavailable, Ready };
+enum class NotificationKind { Windows, BatteryLow, BatteryCritical };
 
 struct NotificationKey {
     std::uint32_t id{};
     std::int64_t created{};
+    bool local{};
     auto operator<=>(const NotificationKey&) const = default;
 };
 
@@ -22,7 +24,9 @@ struct AppNotification {
     std::wstring title;
     std::wstring body;
     std::wstring appId;
-    NotificationKey key() const { return {id, created}; }
+    NotificationKind kind{NotificationKind::Windows};
+    bool isLocal() const { return kind != NotificationKind::Windows; }
+    NotificationKey key() const { return {id, created, isLocal()}; }
     bool operator==(const AppNotification&) const = default;
 };
 

@@ -112,6 +112,8 @@ private:
     void togglePanel(IslandPanel& panel);
     void restoreWindow(const IslandPanel& panel, int index);
     void refreshMixer(bool force = false);
+    std::optional<AppNotification> checkBatteryWarnings(const std::shared_ptr<const std::vector<WirelessBattery>>& levels);
+    void dismissNotifications(std::span<const NotificationKey> keys);
     void changeSettings(const IslandSettings& settings);
     void handleCommand(HWND source, IslandCommand action, int index);
     void addTrayIcon();
@@ -153,6 +155,11 @@ private:
     NotificationInbox notifications_;
     WindowsBanners windowsBanners_;
     std::shared_ptr<const NotificationSnapshot> notificationSnapshot_;
+    std::shared_ptr<const NotificationSnapshot> displayedNotifications_;
+    std::shared_ptr<const std::vector<WirelessBattery>> batterySnapshot_;
+    std::unordered_map<std::wstring, BatteryCharge> batteryWarningsSent_;
+    std::vector<AppNotification> batteryWarnings_;
+    std::uint32_t nextBatteryWarningId_{};
     std::int64_t notificationBannerAfter_{};
     std::int64_t quietSince_{notificationClock()};
     std::set<NotificationKey> mutedNotifications_;
@@ -294,11 +301,26 @@ void App::refresh() {
     const auto batteryLevels = batteries_.snapshot();
     notifications_.checkPermissionRequest();
     const auto notificationSnapshot = notifications_.snapshot();
+    const auto batteryWarning = checkBatteryWarnings(batteryLevels);
     windowsBanners_.update(settings_.quietNotifications ||
         (settings_.showNotifications && settings_.hideWindowsBanners && notificationSnapshot->status == NotificationStatus::Ready));
     if (settings_.quietNotifications && notificationSnapshot_ != notificationSnapshot) {
         for (const auto& key : notificationSnapshot->keys) {
             if (key.created >= quietSince_) mutedNotifications_.insert(key);
+        }
+    }
+    const bool notificationsChanged = notificationSnapshot_ != notificationSnapshot;
+    const auto previous = std::exchange(notificationSnapshot_, notificationSnapshot);
+    if (notificationsChanged || !displayedNotifications_) {
+        if (batteryWarnings_.empty()) {
+            displayedNotifications_ = notificationSnapshot;
+        } else {
+            auto combined = std::make_shared<NotificationSnapshot>(*notificationSnapshot);
+            combined->items.insert(combined->items.end(), batteryWarnings_.begin(), batteryWarnings_.end());
+            std::ranges::sort(combined->items, [](const auto& a, const auto& b) {
+                return a.created != b.created ? a.created > b.created : a.key() > b.key();
+            });
+            displayedNotifications_ = std::move(combined);
         }
     }
     for (auto& [monitor, display] : snapshot) {
@@ -307,12 +329,11 @@ void App::refresh() {
         screen.panel->update(std::move(display), animate_, settings_);
         screen.panel->setMedia(track);
         screen.panel->setBatteries(batteryLevels);
-        screen.panel->setNotifications(notificationSnapshot);
+        screen.panel->setNotifications(displayedNotifications_);
         screen.panel->setMutedCount(mutedNotifications_.size());
     }
-    if (notificationSnapshot_ != notificationSnapshot) {
-        const auto previous = std::exchange(notificationSnapshot_, notificationSnapshot);
-        const auto* incoming = newNotification(previous.get(), *notificationSnapshot);
+    if (batteryWarning || notificationsChanged) {
+        const auto* incoming = batteryWarning ? &*batteryWarning : newNotification(previous.get(), *notificationSnapshot);
         if (incoming && incoming->created > notificationBannerAfter_ && !settings_.quietNotifications && !open_ && !menuOpen_) {
             if (auto* panel = panelAt(cursorPosition())) panel->announce(*incoming);
         }
@@ -320,8 +341,54 @@ void App::refresh() {
     refreshMixer();
 }
 
+std::optional<AppNotification> App::checkBatteryWarnings(const std::shared_ptr<const std::vector<WirelessBattery>>& levels) {
+    if (batterySnapshot_ == levels) return std::nullopt;
+    batterySnapshot_ = levels;
+    std::optional<AppNotification> banner;
+    const auto& strings = interfaceText(settings_.language);
+    for (const auto& device : *levels) {
+        const auto& identity = device.id.empty() ? device.name : device.id;
+        const auto charge = batteryCharge(device.percent);
+        // A small recovery margin prevents noisy estimates from repeatedly rearming a warning.
+        if (device.percent >= 33) {
+            batteryWarningsSent_.erase(identity);
+            continue;
+        }
+        auto& warned = batteryWarningsSent_[identity];
+        if (device.percent >= 23 && warned == BatteryCharge::Critical) warned = BatteryCharge::Low;
+        if (charge <= warned) continue;
+        warned = charge;
+        const bool critical = charge == BatteryCharge::Critical;
+        const auto kind = critical ? NotificationKind::BatteryCritical : NotificationKind::BatteryLow;
+        AppNotification warning{++nextBatteryWarningId_, notificationClock(), device.name.empty() ? strings.wirelessDevice : device.name,
+                                critical ? strings.batteryCritical : strings.batteryLow,
+                                std::wstring(strings.chargeDevice) + L" · " + (device.approximate ? L"≈" : L"") +
+                                    std::to_wstring(device.percent) + L"%", {}, kind};
+        if (settings_.quietNotifications) mutedNotifications_.insert(warning.key());
+        if (!banner || kind > banner->kind) banner = warning;
+        if (batteryWarnings_.size() == 32) batteryWarnings_.erase(batteryWarnings_.begin());
+        batteryWarnings_.push_back(std::move(warning));
+        displayedNotifications_.reset();
+    }
+    return banner;
+}
+
+void App::dismissNotifications(std::span<const NotificationKey> keys) {
+    std::vector<NotificationKey> windowsKeys;
+    for (const auto& key : keys) {
+        if (!key.local) windowsKeys.push_back(key);
+    }
+    if (!windowsKeys.empty()) notifications_.dismiss(windowsKeys);
+    if (std::erase_if(batteryWarnings_, [&](const AppNotification& item) {
+            return std::ranges::find(keys, item.key()) != keys.end();
+        })) {
+        displayedNotifications_.reset();
+        refresh();
+    }
+}
+
 void App::trackPointer() {
-    if (stopped_ || menuOpen_ || (open_ && open_->draggingSlider())) {
+    if (stopped_ || menuOpen_ || (open_ && open_->draggingControl())) {
         outsideSince_ = 0;
         return;
     }
@@ -520,7 +587,7 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         if (open_ == &panel && panel.notificationsOpen()) {
             std::vector<NotificationKey> keys;
             for (const auto& item : panel.notificationItems()) keys.push_back(item.key());
-            notifications_.dismiss(keys);
+            dismissNotifications(keys);
         }
         break;
     case IslandCommand::OpenNotificationApp:
@@ -539,14 +606,14 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         if (open_ == &panel && panel.notificationsOpen()) {
             if (const auto* item = panel.notification(index)) {
                 const std::array keys{item->key()};
-                notifications_.dismiss(keys);
+                dismissNotifications(keys);
             }
         }
         break;
     case IslandCommand::DismissNotificationBanner:
         if (const auto* item = panel.notificationBanner()) {
             const std::array keys{item->key()};
-            notifications_.dismiss(keys);
+            dismissNotifications(keys);
             panel.dismissBanner();
         }
         break;
@@ -575,8 +642,7 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         break;
     case IslandCommand::Opacity:
     case IslandCommand::Size:
-    case IslandCommand::Edge:
-    case IslandCommand::Alignment:
+    case IslandCommand::Place:
     case IslandCommand::Font:
     case IslandCommand::Theme:
     case IslandCommand::WindowMode:
@@ -593,11 +659,9 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         case IslandCommand::Size:
             settings.scalePercent = std::clamp(index, minimumScale, maximumScale);
             break;
-        case IslandCommand::Edge:
-            settings.edge = index == 1 ? IslandEdge::Bottom : IslandEdge::Top;
-            break;
-        case IslandCommand::Alignment:
-            settings.alignment = static_cast<IslandAlignment>(std::clamp(index, 0, 2));
+        case IslandCommand::Place:
+            settings.edgePosition = std::clamp(index / islandEdgeCount, 0, edgePositionSteps);
+            settings.edge = static_cast<IslandEdge>(index % islandEdgeCount);
             break;
         case IslandCommand::Font:
             settings.fontIndex = std::clamp(index, 0, static_cast<int>(islandFonts.size()) - 1);

@@ -7,7 +7,7 @@ constexpr UINT islandColorMessage = WM_APP + 5;
 
 enum class IslandCommand : WORD {
     Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
-    Opacity, Size, Edge, Alignment, Font, Theme, WindowMode, Language, Volume,
+    Opacity, Size, Place, Font, Theme, WindowMode, Language, Volume,
     MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, EnableNotifications, DisableNotifications, NotificationSettings,
     ToggleQuietNotifications, ClearNotifications, DismissNotification, OpenNotificationApp, OpenNotificationBanner,
     DismissNotificationBanner, HideWindowsBanners
@@ -33,7 +33,7 @@ public:
         return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Media ? view_.media() : nullptr;
     }
     bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }
-    bool draggingSlider() const { return drag_.kind != IslandHit::None; }
+    bool draggingControl() const { return drag_.kind != IslandHit::None || layoutDrag_.has_value(); }
     bool canRevealOnHover() const { return !fullScreen_; }
     bool inRevealZone(POINT point) const;
     bool containsPointer(POINT point) const;
@@ -52,6 +52,16 @@ public:
     void showSettings(bool open);
 
 private:
+    struct LayoutDrag {
+        IslandHit action;
+        POINT start;
+        RECT frame;
+        float startScale{};
+        float percentPerPixel{};
+        int scalePercent{};
+        bool moved{};
+    };
+
     static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     RECT edgeZone() const;
@@ -63,6 +73,9 @@ private:
     void scheduleTabHover(IslandHit hit);
     void cancelTabHover();
     void applyTabHover(POINT point);
+    void beginLayoutDrag(IslandHit hit, POINT point);
+    void moveLayoutDrag(POINT point);
+    void endLayoutDrag(bool commit, bool releaseCapture = true);
     void beginSliderDrag(IslandHit hit, POINT point);
     void moveSlider(POINT point);
     void endSliderDrag(bool releaseCapture = true);
@@ -75,6 +88,7 @@ private:
     std::wstring tooltipText_;
     std::wstring volumeTarget_;
     IslandHit drag_;
+    std::optional<LayoutDrag> layoutDrag_;
     IslandHit::Kind pressedNotificationAction_{IslandHit::None};
     std::optional<NotificationKey> pressedNotification_;
     IslandSliderTrack dragTrack_{};

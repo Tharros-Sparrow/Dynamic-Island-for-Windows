@@ -293,7 +293,7 @@ std::vector<WirelessBattery> readBatteries(std::stop_token stop) {
         if (!bluetooth) {
             if (percent == unknownPercent || !connectedByUsb(node, id)) continue;
             const auto existing = std::ranges::find(usb, container, &Endpoint::container);
-            if (container == GUID{} || existing == usb.end()) usb.push_back({container, {}, deviceName(node), percent});
+            if (container == GUID{} || existing == usb.end()) usb.push_back({container, std::move(id), deviceName(node), percent});
             continue;
         }
 
@@ -331,7 +331,7 @@ std::vector<WirelessBattery> readBatteries(std::stop_token stop) {
     for (auto& endpoint : usb) {
         const auto existing = std::ranges::find(endpoints, endpoint.container, &Endpoint::container);
         if (endpoint.container == GUID{} || existing == endpoints.end()) {
-            result.push_back({std::move(endpoint.name), endpoint.percent});
+            result.push_back({std::move(endpoint.name), endpoint.percent, false, endpoint.kind, std::move(endpoint.address)});
         } else if (existing->percent == unknownPercent) {
             existing->percent = endpoint.percent;
         }
@@ -348,7 +348,9 @@ std::vector<WirelessBattery> readBatteries(std::stop_token stop) {
         if (endpoint.percent == unknownPercent && endpoint.bleInstance) {
             endpoint.percent = gattBattery(endpoint.bleInstance, stop);
         }
-        if (endpoint.percent != unknownPercent) result.push_back({std::move(endpoint.name), endpoint.percent, false, endpoint.kind});
+        if (endpoint.percent != unknownPercent) {
+            result.push_back({std::move(endpoint.name), endpoint.percent, false, endpoint.kind, std::move(endpoint.address)});
+        }
     }
     appendVendorBatteries(result, stop);
     return result;
@@ -392,6 +394,7 @@ struct WirelessBatteries::State {
                 }
                 std::ranges::sort(next, [](const WirelessBattery& a, const WirelessBattery& b) {
                     if (a.name != b.name) return a.name < b.name;
+                    if (a.id != b.id) return a.id < b.id;
                     return a.percent < b.percent;
                 });
                 if (next != *devices) devices = std::make_shared<std::vector<WirelessBattery>>(std::move(next));
