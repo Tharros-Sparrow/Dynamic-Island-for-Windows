@@ -1,3 +1,4 @@
+#include "app_resources.h"
 #include "island_panel.h"
 #include "windows_banners.h"
 
@@ -174,7 +175,8 @@ App::~App() {
 bool App::start(HINSTANCE instance) {
     windowsBanners_.restore();
     instance_ = instance;
-    icon_ = LoadIconW(nullptr, IDI_APPLICATION);
+    icon_ = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_ISLAND));
+    if (!icon_) icon_ = LoadIconW(nullptr, IDI_APPLICATION);
     WNDCLASSW type{};
     type.lpfnWndProc = windowProcedure;
     type.hInstance = instance;
@@ -708,7 +710,9 @@ void App::addTrayIcon() {
     item.uID = 1;
     item.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     item.uCallbackMessage = trayMessage;
-    item.hIcon = icon_;
+    item.hIcon = static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(IDI_ISLAND), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+    if (!item.hIcon) item.hIcon = icon_;
     lstrcpynW(item.szTip, productName, static_cast<int>(std::size(item.szTip)));
     trayAdded_ = Shell_NotifyIconW(NIM_ADD, &item) != FALSE;
     item.uVersion = NOTIFYICON_VERSION_4;

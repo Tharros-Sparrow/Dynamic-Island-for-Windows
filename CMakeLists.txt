@@ -9,6 +9,12 @@ enable_language(RC)
 
 configure_file(src/app.rc.in app.rc @ONLY)
 configure_file(src/app.manifest.in app.manifest @ONLY)
+configure_file(src/app.ico app.ico COPYONLY)
+set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/app.rc" APPEND PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_BINARY_DIR}/app.ico"
+    "${CMAKE_CURRENT_BINARY_DIR}/app.manifest"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/app_resources.h"
+)
 
 add_executable(${PROJECT_NAME} WIN32
     src/main.cpp
