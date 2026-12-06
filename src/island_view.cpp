@@ -38,7 +38,7 @@ constexpr float sideArrowHeight = 25;
 constexpr float cornerSnapDistance = 32;
 constexpr float sideNavigationWidth = 44;
 constexpr float sideNavigationItemSize = 28;
-constexpr float sideNavigationPitch = 30;
+constexpr float sideNavigationPitch = 36;
 constexpr float sideWindowIconWidth = 112;
 constexpr float sideWindowIconRowHeight = 52;
 constexpr float sideWindowNamedWidth = 248;
@@ -276,6 +276,23 @@ void bellGlyph(Graphics& graphics, float x, float y, float scale, Color ink) {
     path.CloseFigure();
     graphics.DrawPath(&pen, &path);
     graphics.DrawArc(&pen, x - 2 * scale, y + 3 * scale, 4.0f * scale, 4.0f * scale, 15, 150);
+}
+
+void heartGlyph(Graphics& graphics, float x, float y, Color ink, bool saved) {
+    GraphicsPath outline;
+    outline.AddBezier(x, y + 7, x - 5, y + 3, x - 9, y, x - 9, y - 3);
+    outline.AddBezier(x - 9, y - 3, x - 9, y - 8, x - 3, y - 9, x, y - 4);
+    outline.AddBezier(x, y - 4, x + 3, y - 9, x + 9, y - 8, x + 9, y - 3);
+    outline.AddBezier(x + 9, y - 3, x + 9, y, x + 5, y + 3, x, y + 7);
+    outline.CloseFigure();
+    if (saved) {
+        SolidBrush brush(ink);
+        graphics.FillPath(&brush, &outline);
+    } else {
+        Pen pen(ink, 1.5f);
+        pen.SetLineJoin(LineJoinRound);
+        graphics.DrawPath(&pen, &outline);
+    }
 }
 
 void transportGlyph(Graphics& graphics, float x, float y, IslandHit::Kind action, bool playing, Color color) {
@@ -615,6 +632,20 @@ bool IslandView::setMedia(std::shared_ptr<const MediaTrack> track) {
         coverBytes_.reset();
     }
     return true;
+}
+
+std::wstring_view IslandView::mediaFavoriteHint() const {
+    if (!media_ || media_->service == MediaService::Other) return {};
+    const auto& strings = labels();
+    if (media_->favorite == MediaFavorite::Pending) return strings.favoritePending;
+    if (media_->favorite == MediaFavorite::Sent) return strings.favoriteSent;
+    if (media_->favorite == MediaFavorite::Unavailable) return strings.favoriteUnavailable;
+    if (media_->favorite == MediaFavorite::ToggleAvailable || media_->favorite == MediaFavorite::Unknown) {
+        return media_->service == MediaService::Spotify ? strings.spotifyToggleFavorite : strings.yandexToggleFavorite;
+    }
+    const bool saved = media_->favorite == MediaFavorite::Saved;
+    if (media_->service == MediaService::Spotify) return saved ? strings.spotifyRemove : strings.spotifySave;
+    return saved ? strings.yandexUnlike : strings.yandexLike;
 }
 
 bool IslandView::setBatteries(std::shared_ptr<const std::vector<WirelessBattery>> batteries) {
@@ -977,12 +1008,14 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const bool cornerPlacement = settings_.edgePosition == 0 || settings_.edgePosition == edgePositionSteps;
     const float verticalInset = side || cornerPlacement ? sidePadding : 0;
     const float navigationWidth = side ? sideNavigationWidth : 0;
-    const float navigationHeight = side ? sideNavigationPitch * (settingsOpen_ ? 3 : settings_.showMixer ? 7 : 6) : 0;
+    const int navigationItems = settingsOpen_ ? 3 : settings_.showMixer ? 7 : 6;
+    const float navigationHeight = side ? sideNavigationItemSize + (navigationItems - 1) * sideNavigationPitch : 0;
+    const float sidebarHeight = navigationHeight + 2 * verticalInset;
     const float headerDepth = side ? 0 : headerSpace;
     const float userScale = dpiScale * (resizePreview_ ? *resizePreview_ / 100.0f : settings_.scale());
     const bool growBanner = !expanded_ && bannerOpen_;
     const float preferredWidth = panelWidthForContent();
-    const float minWidth = expanded_ ? std::min(preferredWidth, settingsOpen_ ? 430.0f : 384.0f) + navigationWidth :
+    const float minWidth = expanded_ ? (settingsOpen_ ? 430.0f : 384.0f) + navigationWidth :
                            growBanner ? 384.0f : side ? sideCompactWidth : compactWidth;
     const float targetScale = std::min({userScale, workHeight / (headerSpace + settingsHeight + settingsFooter + 2 * verticalInset + 8),
                                        workWidth / (minWidth + 8)});
@@ -1034,7 +1067,11 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     if (!moving && !bannerOpen_) banner_.reset();
     const float scale = scale_;
     const float revealWidth = singleColumn ? nextWidth - 10 : std::min(nextWidth, 260.0f + navigationWidth);
-    const bool showExpanded = expanded_ && width_ >= revealWidth && height_ >= headerSpace + verticalInset;
+    const bool showSidebar = side && expanded_ && width_ >= navigationWidth + sideCompactWidth &&
+                             height_ >= navigationHeight + verticalInset;
+    const bool showExpanded = expanded_ && width_ >= revealWidth &&
+                              (side ? showSidebar : height_ >= headerSpace + verticalInset);
+    const bool showNavigation = side ? showSidebar : showExpanded;
 
     SIZE size{std::max(1L, std::lround(width_ * scale)), std::max(1L, std::lround(height_ * scale))};
     POINT origin = framePosition(workArea, size, horizontalAnchor(), verticalAnchor());
@@ -1102,7 +1139,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         const Color selectedTile = mix(color.tile, color.ink, 0.10f);
         const Color divider = mix(color.base, color.ink, 0.11f);
         const float headerY = dockedAtBottom ? height_ - headerSpace : verticalInset;
-        const float bodyTop = dockedAtBottom ? panelPadding + verticalInset : headerDepth + verticalInset;
+        const float bodyTop = side && media ? std::max(verticalInset, (height_ - bodyHeight) / 2) :
+                              (dockedAtBottom ? panelPadding : headerDepth) + verticalInset;
         const float navLeft = edge() == IslandEdge::Right ? width_ - navigationWidth : 0;
         const float bodyLeft = edge() == IslandEdge::Left ? navigationWidth : 0;
         const Box content{bodyLeft + margin, bodyTop, std::max(1.0f, width_ - navigationWidth - 2 * margin), bodyHeight};
@@ -1194,7 +1232,19 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             graphics.DrawLine(&ink, box.x + 17, box.y + 10, box.x + 10, box.y + 17);
             hit(action, box);
         };
-        float navigationY = verticalInset;
+        const auto replyButton = [&](IslandHit action, const Box& box) {
+            if (hover_ == action) fill(graphics, box, 12, selectedTile);
+            Pen ink(color.accent, 1.5f);
+            const float x = box.x + 7;
+            const float y = box.y + 13;
+            graphics.DrawLine(&ink, x, y, x + 5, y - 5);
+            graphics.DrawLine(&ink, x, y, x + 5, y + 5);
+            graphics.DrawLine(&ink, x, y, x + 8, y);
+            graphics.DrawArc(&ink, x + 4, y, 10.0f, 10.0f, -90.0f, 90.0f);
+            hit(action, box);
+        };
+        // The frame grows around its dock anchor. Offset the sidebar so its buttons stay under the pointer.
+        float navigationY = verticalInset + (side ? (height_ - sidebarHeight) * verticalAnchor() : 0);
         const auto sideItem = [&] {
             const Box box{navLeft + (navigationWidth - sideNavigationItemSize) / 2, navigationY,
                           sideNavigationItemSize, sideNavigationItemSize};
@@ -1209,15 +1259,18 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             fill(graphics, card, 15, hover_ == action ? color.hover : color.tile);
             bellGlyph(graphics, card.x + 21, card.y + 21, 1.02f, color.notificationInk(item.kind));
             const float x = card.x + 42;
-            const float labelWidth = card.width - 78;
+            const float labelWidth = card.width - (item.whatsappInZen ? 107 : 78);
             drawText(notificationName(item), {x, card.y + 8, labelWidth, 20}, color.secondary, 11);
             drawText(item.title, {x, card.y + 28, labelWidth, 24}, color.ink, 15, FontStyleBold);
             drawText(item.body, {x, card.y + 53, labelWidth, 24}, color.secondary, 12);
             if (bannerOpen_) {
                 dismissButton({IslandHit::DismissNotificationBanner}, {card.right() - 34, card.y + 7, 27, 28});
+                if (item.whatsappInZen) {
+                    replyButton({IslandHit::ReplyWhatsAppBanner}, {card.right() - 63, card.y + 7, 27, 28});
+                }
                 if (!item.appId.empty()) hit(action, card);
             }
-        } else if (!showExpanded && side) {
+        } else if (!showNavigation && side) {
             const float railWidth = std::min(sideCompactWidth, width_);
             const float left = edge() == IslandEdge::Right ? width_ - railWidth : 0;
             const float center = left + railWidth / 2;
@@ -1270,7 +1323,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             }
             edgeChevron(graphics, center, y + sideArrowHeight / 2, color.secondary, edge(), true, 1.55f);
             if (!expanded_) hit({IslandHit::Expand}, {left, firstY, railWidth, railHeight - 2 * sidePadding});
-        } else if (!showExpanded) {
+        } else if (!showNavigation) {
             // Pull the row slightly toward the attached side to clear the free corner's fillet.
             const float cornerOffset = cornerPlacement ? (settings_.edgePosition == 0 ? -8.0f : 8.0f) : 0;
             const float center = width_ / 2 + cornerOffset;
@@ -1390,7 +1443,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             }
         }
 
-        if (showExpanded) {
+        if (showNavigation) {
             const auto expandedControl = [&](float offset) {
                 return side ? sideItem() : Box{content.right() - offset, headerY + 9, 28, 29};
             };
@@ -1526,7 +1579,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 const auto& track = *media_;
                 const float center = content.x + content.width / 2;
                 const float width = std::min(content.width, 436.0f);
-                const Box card{center - width / 2, content.y + 3, width, content.height - 3};
+                const Box card{center - width / 2, content.y + (side ? 1.5f : 3.0f), width, content.height - 3};
                 fill(graphics, card, 19, color.tile);
                 const Box cover{card.x + 14, card.y + 12, 62, 62};
                 fill(graphics, cover, 12, color.hover);
@@ -1547,11 +1600,23 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 }
 
                 const float labelX = cover.right() + 13;
-                const float labelWidth = card.right() - labelX - 15;
                 const std::wstring_view title = track.title.empty() ? std::wstring_view(strings.untitledTrack) : std::wstring_view(track.title);
+                const bool hasFavorite = track.service != MediaService::Other && !track.title.empty();
+                const float labelWidth = card.right() - labelX - (hasFavorite ? 52 : 15);
                 const float titleY = cover.y + (track.artist.empty() ? 16.0f : 5.0f);
                 drawText(title, {labelX, titleY, labelWidth, 29}, color.ink, 17, FontStyleBold);
                 drawText(track.artist, {labelX, titleY + 27, labelWidth, 24}, color.secondary, 13);
+                if (hasFavorite) {
+                    const Box favorite{card.right() - 47, card.y + 13, 34, 34};
+                    const IslandHit action{IslandHit::MediaFavorite};
+                    const bool saved = track.favorite == MediaFavorite::Saved;
+                    const bool muted = track.favorite == MediaFavorite::Pending || track.favorite == MediaFavorite::Unavailable;
+                    if (hover_ == action) fill(graphics, favorite, 17, color.hover);
+                    const bool emphasized = saved || track.favorite == MediaFavorite::Sent;
+                    heartGlyph(graphics, favorite.x + favorite.width / 2, favorite.y + favorite.height / 2 + 1,
+                               muted ? color.border : emphasized ? color.accent : color.secondary, saved);
+                    hit(action, favorite);
+                }
 
                 if (track.duration > 0) {
                     const float fraction = mediaSeekPreview_ ? static_cast<float>(*mediaSeekPreview_) / mediaSeekSteps :
@@ -1635,7 +1700,10 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                     const float x = card.x + 37;
                     const Box dismiss{card.right() - 34, card.y + 18, 27, 28};
                     dismissButton({IslandHit::DismissNotification, index}, dismiss);
-                    const float width = card.width - 80;
+                    if (item.whatsappInZen) {
+                        replyButton({IslandHit::ReplyWhatsApp, index}, {card.right() - 63, card.y + 18, 27, 28});
+                    }
+                    const float width = card.width - (item.whatsappInZen ? 109 : 80);
                     const float sourceY = card.y + (item.title.empty() ? 22 : 4);
                     drawText(notificationName(item), {x, sourceY, width, 18}, color.secondary, 11);
                     drawText(item.title, {x, card.y + 21, width, 22}, color.ink, 14, FontStyleBold);

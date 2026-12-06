@@ -166,6 +166,7 @@ void IslandPanel::setMedia(std::shared_ptr<const MediaTrack> track) {
     const auto* previous = view_.media();
     const auto revision = previous ? previous->revision : 0;
     const bool playing = previous && previous->playing;
+    const auto favorite = previous ? previous->favorite : MediaFavorite::Unknown;
     if (!view_.setMedia(std::move(track))) return;
     const auto* current = view_.media();
     const bool playingChanged = playing != (current && current->playing);
@@ -174,8 +175,8 @@ void IslandPanel::setMedia(std::shared_ptr<const MediaTrack> track) {
         endSliderDrag();
     }
     if (view_.settingsOpen()) return;
-    const bool mediaTab = view_.expanded() && view_.tab() == IslandTab::Media;
-    if (mediaTab && (trackChanged || playingChanged)) hideTooltip();
+    const bool mediaTab = mediaOpen();
+    if (mediaTab && (trackChanged || playingChanged || (current && current->favorite != favorite))) hideTooltip();
     if (mediaTab || playingChanged) render();
 }
 
@@ -533,9 +534,10 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         if (!mouseTracking_ || changed) {
             const bool showTip = hit.kind == IslandHit::Gear || hit.kind == IslandHit::PanelPin || hit.kind == IslandHit::Pin ||
                                  hit.kind == IslandHit::MediaPrevious || hit.kind == IslandHit::MediaPlayPause ||
-                                 hit.kind == IslandHit::MediaNext || hit.kind == IslandHit::NotificationTab ||
+                                 hit.kind == IslandHit::MediaNext || hit.kind == IslandHit::MediaFavorite || hit.kind == IslandHit::NotificationTab ||
                                  hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::NotificationBanner ||
                                  hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotificationBanner ||
+                                 hit.kind == IslandHit::ReplyWhatsApp || hit.kind == IslandHit::ReplyWhatsAppBanner ||
                                  hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow ||
                                  (isSideEdge(view_.edge()) && hit.kind == IslandHit::Tab) ||
                                  (view_.iconsOnly() && hit.kind == IslandHit::Window);
@@ -573,6 +575,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             if (track) showTooltip(track->playing ? view_.labels().pause : view_.labels().play, point);
         } else if (hit.kind == IslandHit::MediaNext) {
             showTooltip(view_.labels().nextTrack, point);
+        } else if (hit.kind == IslandHit::MediaFavorite) {
+            showTooltip(view_.mediaFavoriteHint(), point);
         } else if (hit.kind == IslandHit::NotificationTab) {
             const auto hint = view_.notificationBellHint();
             showTooltip(isSideEdge(view_.edge()) ? std::wstring(view_.tabLabel(IslandTab::Notifications)) + L"\r\n" + hint : hint, point);
@@ -580,6 +584,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             showTooltip(view_.batteryHint(hit.index), point);
         } else if (hit.kind == IslandHit::NotificationBanner) {
             showTooltip(view_.labels().openNotificationApp, point);
+        } else if (hit.kind == IslandHit::ReplyWhatsApp || hit.kind == IslandHit::ReplyWhatsAppBanner) {
+            showTooltip(view_.labels().replyInZen, point);
         } else if (hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::DismissNotificationBanner) {
             const auto* item = hit.kind == IslandHit::DismissNotification ? view_.notification(hit.index) : view_.banner();
             showTooltip(item && item->isLocal() ? view_.labels().dismiss : view_.labels().dismissNotification, point);
@@ -623,9 +629,18 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         bellClickUntil_ = hit.kind == IslandHit::NotificationTab ? GetTickCount64() + GetDoubleClickTime() : 0;
         pressedNotification_.reset();
         pressedNotificationAction_ = hit.kind;
-        if (hit.kind == IslandHit::NotificationBanner || hit.kind == IslandHit::DismissNotificationBanner) {
+        pressedFavoriteRevision_ = 0;
+        if (hit.kind == IslandHit::MediaFavorite) {
+            if (const auto* track = openMediaTrack(); track && !favoriteBusy(track->favorite)) {
+                pressedFavoriteRevision_ = track->revision;
+                saveFavorite_ = track->favorite != MediaFavorite::Saved;
+            }
+        }
+        if (hit.kind == IslandHit::NotificationBanner || hit.kind == IslandHit::DismissNotificationBanner ||
+            hit.kind == IslandHit::ReplyWhatsAppBanner) {
             if (const auto* item = view_.banner()) pressedNotification_ = item->key();
-        } else if (hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotification) {
+        } else if (hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotification ||
+                   hit.kind == IslandHit::ReplyWhatsApp) {
             if (const auto* item = view_.notification(hit.index)) {
                 pressedNotification_ = item->key();
             }
@@ -650,6 +665,7 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         const auto pressed = pressedNotification_;
         pressedNotification_.reset();
         const auto pressedAction = std::exchange(pressedNotificationAction_, IslandHit::None);
+        const auto favoriteRevision = std::exchange(pressedFavoriteRevision_, 0);
         if (layoutDrag_) {
             moveLayoutDrag(point);
             endLayoutDrag(true);
@@ -681,17 +697,21 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             break;
         case IslandHit::NotificationBanner:
         case IslandHit::DismissNotificationBanner:
+        case IslandHit::ReplyWhatsAppBanner:
             if (const auto* item = view_.banner();
                 item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
-                command(hit.kind == IslandHit::NotificationBanner ? IslandCommand::OpenNotificationBanner :
-                        IslandCommand::DismissNotificationBanner);
+                if (hit.kind == IslandHit::ReplyWhatsAppBanner) command(IslandCommand::ReplyWhatsAppBanner);
+                else command(hit.kind == IslandHit::NotificationBanner ? IslandCommand::OpenNotificationBanner :
+                             IslandCommand::DismissNotificationBanner);
             }
             break;
         case IslandHit::NotificationRow:
         case IslandHit::DismissNotification:
+        case IslandHit::ReplyWhatsApp:
             if (const auto* item = view_.notification(hit.index);
                 item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
                 if (hit.kind == IslandHit::DismissNotification) command(IslandCommand::DismissNotification, hit.index);
+                else if (hit.kind == IslandHit::ReplyWhatsApp) command(IslandCommand::ReplyWhatsApp, hit.index);
                 else if (!item->appId.empty()) command(IslandCommand::OpenNotificationApp, hit.index);
             }
             break;
@@ -719,6 +739,10 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         case IslandHit::MediaPrevious: command(IslandCommand::MediaPrevious); break;
         case IslandHit::MediaPlayPause: command(IslandCommand::MediaPlayPause); break;
         case IslandHit::MediaNext: command(IslandCommand::MediaNext); break;
+        case IslandHit::MediaFavorite:
+            if (const auto* track = openMediaTrack(); track && favoriteRevision && track->revision == favoriteRevision &&
+                !favoriteBusy(track->favorite)) command(IslandCommand::MediaFavorite, saveFavorite_);
+            break;
         default: break;
         }
         return 0;
@@ -732,6 +756,7 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         bellClickUntil_ = 0;
         pressedNotification_.reset();
         pressedNotificationAction_ = IslandHit::None;
+        pressedFavoriteRevision_ = 0;
         endLayoutDrag(false);
         endSliderDrag();
         return 0;

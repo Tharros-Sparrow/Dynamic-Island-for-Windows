@@ -1,3 +1,6 @@
 #pragma once
 
 #define IDI_ISLAND 101
+#define IDD_WHATSAPP_REPLY 102
+#define IDC_REPLY_RECIPIENT 110
+#define IDC_REPLY_TEXT 111

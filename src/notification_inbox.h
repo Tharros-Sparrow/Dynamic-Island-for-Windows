@@ -25,6 +25,7 @@ struct AppNotification {
     std::wstring body;
     std::wstring appId;
     NotificationKind kind{NotificationKind::Windows};
+    bool whatsappInZen{};
     bool isLocal() const { return kind != NotificationKind::Windows; }
     NotificationKey key() const { return {id, created, isLocal()}; }
     bool operator==(const AppNotification&) const = default;

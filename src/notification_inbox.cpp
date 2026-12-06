@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cwctype>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -72,6 +73,17 @@ std::wstring notificationText(auto get, std::size_t limit) {
     return text;
 }
 
+bool isZen(const AppNotification& entry) {
+    return _wcsicmp(entry.source.c_str(), L"Zen") == 0 || _wcsicmp(entry.source.c_str(), L"Zen Browser") == 0 ||
+           _wcsnicmp(entry.appId.c_str(), L"Zen-", 4) == 0 || _wcsnicmp(entry.appId.c_str(), L"Zen.", 4) == 0;
+}
+
+bool isWhatsAppAttribution(std::wstring_view line) {
+    const auto separator = line.find_last_of(L' ');
+    const auto host = separator == std::wstring_view::npos ? line : line.substr(separator + 1);
+    return host == L"web.whatsapp.com" || host == L"https://web.whatsapp.com";
+}
+
 void readContent(ToastEntry& item, AppNotification& entry) {
     const auto app = acquire<AppInfo>([&](auto** output) { return item.get_AppInfo(output); });
     if (app) {
@@ -95,19 +107,21 @@ void readContent(ToastEntry& item, AppNotification& entry) {
     const auto text = acquire<VectorView<Text>>([&](auto** output) { return binding->GetTextElements(output); });
     UINT32 count{};
     if (!text || FAILED(text->get_Size(&count))) return;
+    const bool zen = isZen(entry);
     for (UINT32 index = 0; index < std::min(count, 8u); ++index) {
         const auto value = acquire<Text>([&](auto** output) { return text->GetAt(index, output); });
         if (!value) continue;
         auto line = notificationText([&](auto* output) { return value->get_Text(output); }, entry.title.empty() ? 200 : 480);
         if (line.empty()) continue;
+        // Gecko places the web origin after the title and message in its Windows toast.
+        if (zen && index == 2 && isWhatsAppAttribution(line)) entry.whatsappInZen = true;
         if (entry.title.empty()) {
             entry.title = std::move(line);
-        } else {
+        } else if (entry.body.size() < 480) {
             if (!entry.body.empty()) entry.body += L" · ";
             entry.body += line;
             if (entry.body.size() >= 480) {
                 entry.body.resize(480);
-                break;
             }
         }
     }

@@ -1,5 +1,6 @@
 #include "app_resources.h"
 #include "island_panel.h"
+#include "whatsapp_reply.h"
 #include "windows_banners.h"
 
 #include <objbase.h>
@@ -247,7 +248,7 @@ void App::syncDisplays() {
 }
 
 void App::refresh() {
-    if (stopped_) {
+    if (stopped_ || media_.transferringFavoriteFocus()) {
         return;
     }
 
@@ -299,6 +300,7 @@ void App::refresh() {
                          (!open_ || (open_->pinned() && applicationActive)) && !menuOpen_ &&
                          !returning_ && now >= stableAfter_;
     windows_.refresh(foreground, snapshot, collect, returning_);
+    media_.watchFavorites(open_ && open_->mediaOpen());
     const auto track = media_.track();
     const auto batteryLevels = batteries_.snapshot();
     notifications_.checkPermissionRequest();
@@ -390,7 +392,7 @@ void App::dismissNotifications(std::span<const NotificationKey> keys) {
 }
 
 void App::trackPointer() {
-    if (stopped_ || menuOpen_ || (open_ && open_->draggingControl())) {
+    if (stopped_ || media_.transferringFavoriteFocus() || menuOpen_ || (open_ && open_->draggingControl())) {
         outsideSince_ = 0;
         return;
     }
@@ -604,6 +606,18 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             }
         }
         break;
+    case IslandCommand::ReplyWhatsApp:
+    case IslandCommand::ReplyWhatsAppBanner: {
+        if (menuOpen_) break;
+        const auto* item = action == IslandCommand::ReplyWhatsAppBanner ? panel.notificationBanner() :
+            open_ == &panel && panel.notificationsOpen() ? panel.notification(index) : nullptr;
+        if (!item || !item->whatsappInZen) break;
+        const auto title = item->title;
+        menuOpen_ = true;
+        whatsapp_reply::compose(panel.handle(), title, settings_.language);
+        menuOpen_ = false;
+        break;
+    }
     case IslandCommand::DismissNotification:
         if (open_ == &panel && panel.notificationsOpen()) {
             if (const auto* item = panel.notification(index)) {
@@ -639,6 +653,14 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
                                          action == IslandCommand::MediaNext ? MediaCommand::Next :
                                          action == IslandCommand::MediaSeek ? MediaCommand::Seek : MediaCommand::PlayPause;
                 media_.control(mediaAction, track->revision, index);
+            }
+        }
+        break;
+    case IslandCommand::MediaFavorite:
+        if (open_ == &panel) {
+            if (const auto* track = panel.openMediaTrack(); track && track->service != MediaService::Other &&
+                !favoriteBusy(track->favorite)) {
+                media_.control(MediaCommand::SetFavorite, track->revision, index, panel.handle());
             }
         }
         break;

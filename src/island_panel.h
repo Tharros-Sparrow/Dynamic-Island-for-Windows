@@ -8,9 +8,9 @@ constexpr UINT islandColorMessage = WM_APP + 5;
 enum class IslandCommand : WORD {
     Close, Restore, Pin, AutoMinimize, ShowMixer, ShowCompact, Quit, Menu, Activate, Deactivate, TabChanged,
     Opacity, Size, Place, Font, Theme, WindowMode, Language, Volume,
-    MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, EnableNotifications, DisableNotifications, NotificationSettings,
+    MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, MediaFavorite, EnableNotifications, DisableNotifications, NotificationSettings,
     ToggleQuietNotifications, ClearNotifications, DismissNotification, OpenNotificationApp, OpenNotificationBanner,
-    DismissNotificationBanner, HideWindowsBanners
+    DismissNotificationBanner, HideWindowsBanners, ReplyWhatsApp, ReplyWhatsAppBanner
 };
 
 class IslandPanel {
@@ -29,8 +29,9 @@ public:
     std::span<const AppNotification> notificationItems() const { return view_.notificationItems(); }
     bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
     bool notificationsOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Notifications; }
+    bool mediaOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Media; }
     const MediaTrack* openMediaTrack() const {
-        return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Media ? view_.media() : nullptr;
+        return mediaOpen() ? view_.media() : nullptr;
     }
     bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }
     bool draggingControl() const { return drag_.kind != IslandHit::None || layoutDrag_.has_value(); }
@@ -90,6 +91,8 @@ private:
     IslandHit drag_;
     std::optional<LayoutDrag> layoutDrag_;
     IslandHit::Kind pressedNotificationAction_{IslandHit::None};
+    std::uint64_t pressedFavoriteRevision_{};
+    bool saveFavorite_{};
     std::optional<NotificationKey> pressedNotification_;
     IslandSliderTrack dragTrack_{};
     int dragValue_{-1};

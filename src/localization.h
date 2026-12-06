@@ -79,6 +79,19 @@ struct InterfaceText {
     const wchar_t* batteryCritical;
     const wchar_t* chargeDevice;
     const wchar_t* dismiss;
+    const wchar_t* spotifySave;
+    const wchar_t* spotifyRemove;
+    const wchar_t* yandexLike;
+    const wchar_t* yandexUnlike;
+    const wchar_t* spotifyToggleFavorite;
+    const wchar_t* yandexToggleFavorite;
+    const wchar_t* favoritePending;
+    const wchar_t* favoriteSent;
+    const wchar_t* favoriteUnavailable;
+    const wchar_t* replyInZen;
+    const wchar_t* replyOpenZen;
+    const wchar_t* replyCancel;
+    const wchar_t* replyZenUnavailable;
 };
 
 inline const InterfaceText& interfaceText(Language language) {
@@ -108,7 +121,14 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Не беспокоить", L"Заглушено", L"Двойной щелчок переключает режим «Не беспокоить».",
         L"Очистить список", L"Убрать из центра уведомлений Windows", L"Открыть приложение",
         L"Windows не смогла открыть приложение.", L"Беспроводное устройство", L"Баннеры только в острове",
-        L"Низкий заряд", L"Критически низкий заряд", L"Зарядите устройство", L"Закрыть уведомление"
+        L"Низкий заряд", L"Критически низкий заряд", L"Зарядите устройство", L"Закрыть уведомление",
+        L"Добавить в любимые треки Spotify", L"Удалить из любимых треков Spotify",
+        L"Поставить лайк в Яндекс Музыке", L"Убрать лайк в Яндекс Музыке",
+        L"Переключить отметку в Spotify", L"Переключить лайк в Яндекс Музыке",
+        L"Ожидаем подтверждения плеера…", L"Команда передана плееру. Отметку можно проверить в плеере.",
+        L"Управление отметкой недоступно для текущего трека.",
+        L"Ответить в Zen", L"Открыть в Zen", L"Отмена",
+        L"Откройте Zen и подключите расширение Dynamic Island · WhatsApp. Черновик можно передать повторно."
     };
     static constexpr InterfaceText english{
         L"Sound", L"Settings", L"Open island", L"Exit",
@@ -135,7 +155,14 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Do not disturb", L"Muted", L"Double-click to toggle Do not disturb.",
         L"Clear list", L"Dismiss from Windows Notification Center", L"Open app",
         L"Windows could not open the app.", L"Wireless device", L"Show banners only in the island",
-        L"Low battery", L"Critical battery", L"Charge your device", L"Dismiss notification"
+        L"Low battery", L"Critical battery", L"Charge your device", L"Dismiss notification",
+        L"Add to Spotify Liked Songs", L"Remove from Spotify Liked Songs",
+        L"Like in Yandex Music", L"Remove like in Yandex Music",
+        L"Toggle Liked Songs in Spotify", L"Toggle like in Yandex Music",
+        L"Waiting for the player to confirm…", L"Command sent. Check the favorite state in the player.",
+        L"Favorite control is unavailable for the current track.",
+        L"Reply in Zen", L"Open in Zen", L"Cancel",
+        L"Open Zen and connect the Dynamic Island · WhatsApp extension. You can try transferring your draft again."
     };
     return language == Language::English ? english : russian;
 }

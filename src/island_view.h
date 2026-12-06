@@ -31,9 +31,10 @@ struct IslandHit {
     enum Kind {
         None, Expand, Collapse, Gear, PanelPin, Tab, Window, Pin, AutoMinimize, ShowMixer, ShowCompact, HideWindowsBanners,
         Quit, SettingsPage, SettingsDetail, MoveIsland, ResizeIsland, Opacity, Font, Theme, Swatch, ColorChannel,
-        AutomaticTextColor, WindowMode, Language, Volume, MediaPrevious, MediaPlayPause, MediaNext, MediaSeek,
+        AutomaticTextColor, WindowMode, Language, Volume, MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, MediaFavorite,
         NotificationTab, NotificationBanner, EnableNotifications, DisableNotifications, NotificationSettings,
-        NotificationRow, ClearNotifications, DismissNotification, DismissNotificationBanner, Battery, BatteryOverflow
+        NotificationRow, ClearNotifications, DismissNotification, DismissNotificationBanner, Battery, BatteryOverflow,
+        ReplyWhatsApp, ReplyWhatsAppBanner
     } kind{None};
     int index{-1};
 
@@ -52,6 +53,7 @@ public:
     bool setBatteries(std::shared_ptr<const std::vector<WirelessBattery>> batteries);
     std::wstring batteryHint(int index) const;
     const MediaTrack* media() const { return media_.get(); }
+    std::wstring_view mediaFavoriteHint() const;
     bool setNotifications(std::shared_ptr<const NotificationSnapshot> snapshot);
     bool setMutedCount(std::size_t count);
     std::wstring notificationBellHint() const;

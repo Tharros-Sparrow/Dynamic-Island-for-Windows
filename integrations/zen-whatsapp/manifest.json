@@ -1,0 +1,17 @@
+{
+  "manifest_version": 2,
+  "name": "Dynamic Island · WhatsApp",
+  "version": "0.1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "whatsapp-reply@dynamic-island-for-windows",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "permissions": ["nativeMessaging", "https://web.whatsapp.com/*"],
+  "background": { "scripts": ["background.js"] },
+  "browser_action": { "default_title": "Dynamic Island · WhatsApp" },
+  "content_scripts": [
+    { "matches": ["https://web.whatsapp.com/*"], "js": ["reply.js"], "run_at": "document_idle" }
+  ]
+}
