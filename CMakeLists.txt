@@ -26,10 +26,13 @@ add_executable(${PROJECT_NAME} WIN32
     src/media_favorites.cpp
     src/media_player.cpp
     src/notification_inbox.cpp
+    src/notification_reply.cpp
     src/settings.cpp
+    src/telegram_reply.cpp
     src/vendor_batteries.cpp
     src/whatsapp_reply.cpp
     src/windows_banners.cpp
+    src/windows_toast.cpp
     src/window_manager.cpp
     src/wireless_batteries.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/app.rc"

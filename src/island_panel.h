@@ -10,7 +10,7 @@ enum class IslandCommand : WORD {
     Opacity, Size, Place, Font, Theme, WindowMode, Language, Volume,
     MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, MediaFavorite, EnableNotifications, DisableNotifications, NotificationSettings,
     ToggleQuietNotifications, ClearNotifications, DismissNotification, OpenNotificationApp, OpenNotificationBanner,
-    DismissNotificationBanner, HideWindowsBanners, ReplyWhatsApp, ReplyWhatsAppBanner
+    DismissNotificationBanner, HideWindowsBanners, SendNotificationReply
 };
 
 class IslandPanel {
@@ -26,6 +26,10 @@ public:
     const WindowEntry* entry(int index) const { return view_.entry(index); }
     const AppNotification* notification(int index) const { return view_.notification(index); }
     const AppNotification* notificationBanner() const { return view_.banner(); }
+    const AppNotification* replyNotification() const { return view_.replyNotification(); }
+    std::wstring replyText() const { return replyEditor_.text(); }
+    bool replyOpen() const { return replyEditor_.handle() != nullptr; }
+    void finishReply(bool sent);
     std::span<const AppNotification> notificationItems() const { return view_.notificationItems(); }
     bool mixerOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Audio; }
     bool notificationsOpen() const { return view_.expanded() && !view_.settingsOpen() && view_.tab() == IslandTab::Notifications; }
@@ -35,7 +39,7 @@ public:
     }
     bool adjustingVolume() const { return drag_.kind == IslandHit::Volume; }
     bool draggingControl() const { return drag_.kind != IslandHit::None || layoutDrag_.has_value(); }
-    bool canRevealOnHover() const { return !fullScreen_; }
+    bool canRevealOnHover() const { return !fullScreen_ && (view_.expanded() || !replyOpen()); }
     bool inRevealZone(POINT point) const;
     bool containsPointer(POINT point) const;
     std::wstring_view volumeTarget() const { return volumeTarget_; }
@@ -82,6 +86,9 @@ private:
     void endSliderDrag(bool releaseCapture = true);
     void showTooltip(std::wstring_view label, POINT position);
     void hideTooltip();
+    void startReply(const AppNotification& item);
+    void closeReply();
+    void submitReply();
 
     HWND window_{};
     HWND controller_{};
@@ -107,5 +114,7 @@ private:
     bool mouseTracking_{};
     bool animating_{};
     bool animate_{true};
+    bool replySending_{};
+    NotificationReplyEditor replyEditor_;
     IslandView view_;
 };

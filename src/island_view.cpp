@@ -29,6 +29,8 @@ constexpr float notificationRowHeight = 72;
 constexpr float notificationsHeaderHeight = 36;
 constexpr float notificationBannerWidth = 428;
 constexpr float notificationBannerHeight = 111;
+constexpr float notificationReplyHeight = 41;
+constexpr float notificationReplyErrorHeight = 18;
 constexpr float batteryWidth = 70;
 constexpr float batteryOverflowWidth = 32;
 constexpr float sideCompactWidth = 56;
@@ -705,6 +707,23 @@ std::span<const AppNotification> IslandView::notificationItems() const {
     return notificationCount() ? std::span<const AppNotification>(notifications_->items) : std::span<const AppNotification>{};
 }
 
+const AppNotification* IslandView::replyNotification() const {
+    if (!replyKey_) return nullptr;
+    if (expanded_ && !settingsOpen_ && tab_ == IslandTab::Notifications) {
+        const auto items = notificationItems();
+        const auto item = std::ranges::find(items, *replyKey_, &AppNotification::key);
+        return item != items.end() && item->reply != NotificationReply::None ? &*item : nullptr;
+    }
+    const auto* item = banner();
+    return item && item->key() == *replyKey_ && item->reply != NotificationReply::None ? item : nullptr;
+}
+
+void IslandView::setReply(std::optional<NotificationKey> key) {
+    replyKey_ = key;
+    replyReady_ = false;
+    replyError_ = false;
+}
+
 void IslandView::setExpanded(bool expanded) {
     expanded_ = expanded;
     settingsOpen_ = false;
@@ -997,7 +1016,7 @@ bool IslandView::animateContour(POINT origin, SIZE size, bool animate) {
     return animate && (awaitingSample || contourMotion_.value != 0 || contourMotion_.velocity != 0);
 }
 
-bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool animate) {
+bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool animate, NotificationReplyEditor* replyEditor) {
     const auto& strings = labels();
     const auto& windows = minimized_;
     const float workWidth = static_cast<float>(workArea.right - workArea.left);
@@ -1036,6 +1055,9 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const bool audio = !settingsOpen_ && tab_ == IslandTab::Audio;
     const bool media = !settingsOpen_ && tab_ == IslandTab::Media;
     const bool notifications = !settingsOpen_ && tab_ == IslandTab::Notifications;
+    const auto* reply = replyNotification();
+    const float replyHeight = reply ? notificationReplyHeight + (replyError_ ? notificationReplyErrorHeight : 0) : 0;
+    const int replyRow = expanded_ && notifications && reply ? static_cast<int>(reply - notificationItems().data()) : -1;
     const bool windowList = !settingsOpen_ && tab_ == IslandTab::Windows;
     const bool singleColumn = side && windowList;
     const bool grid = windowList && iconsOnly();
@@ -1048,20 +1070,21 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                (windowList && wide && windows.size() > 1 ? 2 : 1);
     const float masterHeight = audio && !splitMixer && !levels_.empty() ? audioRowHeight : 0.0f;
     const float notificationHeader = notificationsHeaderHeight + (settings_.showNotifications || notificationCount() ? 25.0f : 0.0f);
-    const float extraHeight = notifications ? notificationHeader : masterHeight;
+    const float extraHeight = notifications ? notificationHeader + replyHeight : masterHeight;
     rowLimit_ = std::clamp(static_cast<int>((availableHeight - headerDepth - footer - extraHeight - 2 * verticalInset) / itemHeight),
                            1, grid && !singleColumn ? 3 : notifications ? 4 : 5);
     const int count = rowCount();
     const int visibleRows = std::min(count, rowLimit_);
     firstRow_ = std::clamp(firstRow_, 0, std::max(0, count - rowLimit_));
+    if (replyRow >= 0) firstRow_ = std::clamp(firstRow_, replyRow - visibleRows + 1, replyRow);
     const float rowsHeight = visibleRows ? visibleRows * itemHeight : emptyHeight;
     const float bodyHeight = settingsOpen_ ? settingsBodyHeight() :
-                             notifications ? notificationHeader + (visibleRows ? rowsHeight : 96.0f) :
+                             notifications ? notificationHeader + (visibleRows ? rowsHeight + replyHeight : 96.0f) :
                              media ? (media_ ? (media_->duration > 0 ? 168.0f : 141.0f) : emptyHeight) :
                              splitMixer ? std::max(85.0f, rowsHeight) : masterHeight + rowsHeight;
     const float panelHeight = std::max(headerDepth + bodyHeight + footer, navigationHeight) + 2 * verticalInset;
     const float nextHeight = std::min(availableHeight, expanded_ ? panelHeight :
-                                      growBanner ? notificationBannerHeight + 2 * verticalInset : compactTargetHeight);
+                                      growBanner ? notificationBannerHeight + replyHeight + 2 * verticalInset : compactTargetHeight);
 
     const bool moving = animateFrame(nextWidth, nextHeight, targetScale, workWidth, workHeight, animate);
     if (!moving && !bannerOpen_) banner_.reset();
@@ -1127,6 +1150,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     }
 
     interactive_.clear();
+    std::optional<ReplyEditorStyle> replyStyle;
     {
         Bitmap bitmap(size.cx, size.cy, size.cx * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(pixels));
         Graphics graphics(&bitmap);
@@ -1183,7 +1207,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         };
         const auto scrollIndicator = [&](float top) {
             if (count > rowLimit_) {
-                const float track = rowLimit_ * itemHeight - 10;
+                const float track = rowLimit_ * itemHeight + (notifications ? replyHeight : 0) - 10;
                 const float thumb = std::max(16.0f, track * rowLimit_ / count);
                 const float offset = (track - thumb) * firstRow_ / (count - rowLimit_);
                 fill(graphics, {content.right() + 4, top + 5 + offset, 3, thumb}, 1.5f, color.secondary);
@@ -1243,6 +1267,27 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             graphics.DrawArc(&ink, x + 4, y, 10.0f, 10.0f, -90.0f, 90.0f);
             hit(action, box);
         };
+        const auto drawReply = [&](const Box& card, float top) {
+            const Box bar{card.x + 12, top, card.width - 24, 33};
+            if (bar.width < 136 || bar.bottom() > std::min(card.bottom(), hitClip.bottom())) return;
+            fill(graphics, bar, 12, color.base);
+            const Box field{bar.x + 10, bar.y + 7, bar.width - 109, 20};
+            const RECT bounds{std::lround(field.x * scale), std::lround(field.y * scale),
+                              std::lround(field.right() * scale), std::lround(field.bottom() * scale)};
+            if (bounds.left >= 0 && bounds.top >= 0 && bounds.right <= size.cx && bounds.bottom <= size.cy) {
+                replyStyle = ReplyEditorStyle{bounds, islandFonts[settings_.fontIndex], std::max(1, static_cast<int>(std::lround(14 * scale))),
+                                             strings.replyPlaceholder, color.base.ToCOLORREF(), islandInk.ToCOLORREF(), color.secondary.ToCOLORREF()};
+                hit({IslandHit::ReplyInput}, {bar.x + 6, bar.y, field.width + 8, bar.height});
+            }
+            const Box send{bar.right() - 96, bar.y + 3, 69, 27};
+            if (replyReady_) button({IslandHit::SendReply}, send, strings.replySend, true);
+            else drawText(strings.replySend, send, color.secondary, 12, FontStyleBold, StringAlignmentCenter);
+            dismissButton({IslandHit::CancelReply}, {bar.right() - 28, bar.y + 2, 27, 28});
+            if (replyError_) {
+                const Box status{bar.x + 3, bar.bottom() + 1, bar.width - 6, 18};
+                drawText(strings.replyFailed, status, color.amber, 11);
+            }
+        };
         // The frame grows around its dock anchor. Offset the sidebar so its buttons stay under the pointer.
         float navigationY = verticalInset + (side ? (height_ - sidebarHeight) * verticalAnchor() : 0);
         const auto sideItem = [&] {
@@ -1259,15 +1304,17 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             fill(graphics, card, 15, hover_ == action ? color.hover : color.tile);
             bellGlyph(graphics, card.x + 21, card.y + 21, 1.02f, color.notificationInk(item.kind));
             const float x = card.x + 42;
-            const float labelWidth = card.width - (item.whatsappInZen ? 107 : 78);
+            const bool canReply = item.reply != NotificationReply::None && !reply;
+            const float labelWidth = card.width - (canReply ? 107 : 78);
             drawText(notificationName(item), {x, card.y + 8, labelWidth, 20}, color.secondary, 11);
             drawText(item.title, {x, card.y + 28, labelWidth, 24}, color.ink, 15, FontStyleBold);
             drawText(item.body, {x, card.y + 53, labelWidth, 24}, color.secondary, 12);
             if (bannerOpen_) {
                 dismissButton({IslandHit::DismissNotificationBanner}, {card.right() - 34, card.y + 7, 27, 28});
-                if (item.whatsappInZen) {
-                    replyButton({IslandHit::ReplyWhatsAppBanner}, {card.right() - 63, card.y + 7, 27, 28});
+                if (canReply) {
+                    replyButton({IslandHit::ReplyNotificationBanner}, {card.right() - 63, card.y + 7, 27, 28});
                 }
+                if (reply) drawReply(card, card.y + 77);
                 if (!item.appId.empty()) hit(action, card);
             }
         } else if (!showNavigation && side) {
@@ -1690,24 +1737,35 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             }
 
             if (visibleRows) {
+                float y = listTop;
                 for (int row = 0; row < visibleRows; ++row) {
                     const int index = firstRow_ + row;
                     const auto& item = notifications_->items[index];
                     const IslandHit action{IslandHit::NotificationRow, index};
-                    const Box card{content.x, listTop + notificationRowHeight * row, content.width, notificationRowHeight - 6};
+                    const bool replying = index == replyRow;
+                    const float rowHeight = notificationRowHeight + (replying ? replyHeight : 0);
+                    const Box card{content.x, y, content.width, rowHeight - 6};
+                    y += rowHeight;
                     fill(graphics, card, 13, hover_ == action ? color.hover : color.tile);
                     bellGlyph(graphics, card.x + 20, card.y + 30, 0.86f, color.notificationInk(item.kind));
                     const float x = card.x + 37;
                     const Box dismiss{card.right() - 34, card.y + 18, 27, 28};
                     dismissButton({IslandHit::DismissNotification, index}, dismiss);
-                    if (item.whatsappInZen) {
-                        replyButton({IslandHit::ReplyWhatsApp, index}, {card.right() - 63, card.y + 18, 27, 28});
+                    float replyWidth = 0;
+                    if (!reply && item.reply != NotificationReply::None && card.width >= 290) {
+                        replyWidth = 77;
+                        button({IslandHit::ReplyNotification, index}, {card.right() - 111, card.y + 18, 75, 28},
+                               strings.replyLabel, true);
+                    } else if (!reply && item.reply != NotificationReply::None) {
+                        replyWidth = 29;
+                        replyButton({IslandHit::ReplyNotification, index}, {card.right() - 63, card.y + 18, 27, 28});
                     }
-                    const float width = card.width - (item.whatsappInZen ? 109 : 80);
+                    const float width = card.width - 80 - replyWidth;
                     const float sourceY = card.y + (item.title.empty() ? 22 : 4);
                     drawText(notificationName(item), {x, sourceY, width, 18}, color.secondary, 11);
                     drawText(item.title, {x, card.y + 21, width, 22}, color.ink, 14, FontStyleBold);
                     drawText(item.body, {x, card.y + 42, width, 19}, color.secondary, 12);
+                    if (replying) drawReply(card, card.y + 65);
                     if (!item.appId.empty()) hit(action, card);
                 }
                 scrollIndicator(listTop);
@@ -1973,6 +2031,16 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     }
 
     const HGDIOBJ previous = SelectObject(canvas, dib);
+    if (replyEditor && replyStyle) {
+        replyEditor->paint(canvas, *replyStyle);
+        GdiFlush();
+        // GDI's EDIT paint updates RGB only; its background is opaque in the layered bitmap.
+        const auto& bounds = replyStyle->bounds;
+        auto* argb = static_cast<std::uint32_t*>(pixels);
+        for (LONG y = bounds.top; y < bounds.bottom; ++y) {
+            for (LONG x = bounds.left; x < bounds.right; ++x) argb[y * size.cx + x] |= 0xff000000;
+        }
+    }
     UpdateLayeredWindow(window, nullptr, &origin, &size, canvas, &source, 0, &blending, ULW_ALPHA);
     SelectObject(canvas, previous);
     DeleteDC(canvas);

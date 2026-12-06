@@ -3,6 +3,7 @@
 #include "audio_mixer.h"
 #include "media_player.h"
 #include "notification_inbox.h"
+#include "notification_reply.h"
 #include "settings.h"
 #include "window_manager.h"
 #include "wireless_batteries.h"
@@ -34,7 +35,7 @@ struct IslandHit {
         AutomaticTextColor, WindowMode, Language, Volume, MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, MediaFavorite,
         NotificationTab, NotificationBanner, EnableNotifications, DisableNotifications, NotificationSettings,
         NotificationRow, ClearNotifications, DismissNotification, DismissNotificationBanner, Battery, BatteryOverflow,
-        ReplyWhatsApp, ReplyWhatsAppBanner
+        ReplyNotification, ReplyNotificationBanner, ReplyInput, SendReply, CancelReply
     } kind{None};
     int index{-1};
 
@@ -60,6 +61,11 @@ public:
     std::size_t notificationCount() const { return notifications_ ? notifications_->items.size() : 0; }
     const AppNotification* notification(int index) const;
     std::span<const AppNotification> notificationItems() const;
+    const AppNotification* replyNotification() const;
+    void setReply(std::optional<NotificationKey> key);
+    void setReplyReady(bool ready) { replyReady_ = ready; }
+    void setReplyError(bool error) { replyError_ = error; }
+    bool replyError() const { return replyError_; }
     bool canShowBanner(const AppNotification& item) const {
         return (settings_.showNotifications || item.isLocal()) && !settings_.quietNotifications && !expanded_;
     }
@@ -105,7 +111,7 @@ public:
     IslandHit hitTest(POINT point) const;
     std::optional<IslandSliderTrack> sliderTrack(IslandHit hit) const;
 
-    bool draw(HWND window, const RECT& workArea, float scale, bool animate);
+    bool draw(HWND window, const RECT& workArea, float scale, bool animate, NotificationReplyEditor* replyEditor = nullptr);
     void resetAnimation();
 
 private:
@@ -146,6 +152,9 @@ private:
     std::shared_ptr<const std::vector<WirelessBattery>> batteries_;
     std::shared_ptr<const NotificationSnapshot> notifications_;
     std::optional<AppNotification> banner_;
+    std::optional<NotificationKey> replyKey_;
+    bool replyReady_{};
+    bool replyError_{};
     std::size_t mutedCount_{};
     std::shared_ptr<const std::vector<std::uint8_t>> coverBytes_;
     std::shared_ptr<Gdiplus::Bitmap> coverBitmap_;

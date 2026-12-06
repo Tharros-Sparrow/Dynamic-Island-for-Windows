@@ -92,6 +92,10 @@ void readContent(ToastEntry& item, AppNotification& entry) {
         if (display) entry.source = notificationText([&](auto* text) { return display->get_DisplayName(text); }, 96);
     }
 
+    if (entry.appId == L"Telegram.TelegramDesktop" || entry.appId.starts_with(L"Telegram.TelegramDesktop.")) {
+        entry.reply = NotificationReply::Telegram;
+    }
+
     const auto notification = acquire<Notification>([&](auto** output) { return item.get_Notification(output); });
     if (!notification) return;
     const auto visual = acquire<Visual>([&](auto** output) { return notification->get_Visual(output); });
@@ -114,7 +118,11 @@ void readContent(ToastEntry& item, AppNotification& entry) {
         auto line = notificationText([&](auto* output) { return value->get_Text(output); }, entry.title.empty() ? 200 : 480);
         if (line.empty()) continue;
         // Gecko places the web origin after the title and message in its Windows toast.
-        if (zen && index == 2 && isWhatsAppAttribution(line)) entry.whatsappInZen = true;
+        if (zen && index >= 2 && isWhatsAppAttribution(line)) {
+            entry.reply = NotificationReply::WhatsAppZen;
+            entry.source = L"WhatsApp Web";
+            continue;
+        }
         if (entry.title.empty()) {
             entry.title = std::move(line);
         } else if (entry.body.size() < 480) {
@@ -348,6 +356,18 @@ void NotificationInbox::dismiss(std::span<const NotificationKey> keys) {
     if (state_->pending.empty()) return;
     state_->refresh = true;
     state_->wake.notify_one();
+}
+
+bool NotificationInbox::isCurrent(const AppNotification& notification) const {
+    if (notification.isLocal() || !notification.id || notification.appId.empty()) return false;
+    const auto listener = systemListener();
+    Access access{};
+    if (!listener || FAILED(listener->GetAccessStatus(&access)) || access != Access::Allowed) return false;
+    const auto item = acquire<ToastEntry>([&](auto** output) { return listener->GetNotification(notification.id, output); });
+    DateTime created{};
+    if (!item || FAILED(item->get_CreationTime(&created)) || created.ticks != notification.created) return false;
+    const auto app = acquire<AppInfo>([&](auto** output) { return item->get_AppInfo(output); });
+    return app && notificationText([&](auto* text) { return app->get_AppUserModelId(text); }, 260) == notification.appId;
 }
 
 std::shared_ptr<const NotificationSnapshot> NotificationInbox::snapshot() const {

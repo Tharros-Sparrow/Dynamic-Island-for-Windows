@@ -1,5 +1,6 @@
 #include "app_resources.h"
 #include "island_panel.h"
+#include "telegram_reply.h"
 #include "whatsapp_reply.h"
 #include "windows_banners.h"
 
@@ -279,7 +280,7 @@ void App::refresh() {
             returning_ = {};
         }
     }
-    if (open_ && !open_->pinned() && !menuOpen_ && foreground && foreground != open_->handle() &&
+    if (open_ && !open_->pinned() && !open_->replyOpen() && !menuOpen_ && foreground && foreground != open_->handle() &&
         (panelHadFocus_ || foreground != foregroundBeforePanel_) && (!returning_ || active != returning_.handle)) {
         closePanel(false);
     }
@@ -399,7 +400,7 @@ void App::trackPointer() {
     if (open_ && (openedOnHover_ || open_->pinned()) && !open_->canRevealOnHover()) {
         closePanel(true);
     }
-    if (open_ && (open_->pinned() || open_->settingsOpen())) {
+    if (open_ && (open_->pinned() || open_->settingsOpen() || open_->replyOpen())) {
         outsideSince_ = 0;
         hoverCandidate_ = nullptr;
         return;
@@ -606,16 +607,21 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             }
         }
         break;
-    case IslandCommand::ReplyWhatsApp:
-    case IslandCommand::ReplyWhatsAppBanner: {
-        if (menuOpen_) break;
-        const auto* item = action == IslandCommand::ReplyWhatsAppBanner ? panel.notificationBanner() :
-            open_ == &panel && panel.notificationsOpen() ? panel.notification(index) : nullptr;
-        if (!item || !item->whatsappInZen) break;
-        const auto title = item->title;
-        menuOpen_ = true;
-        whatsapp_reply::compose(panel.handle(), title, settings_.language);
-        menuOpen_ = false;
+    case IslandCommand::SendNotificationReply: {
+        const auto* item = panel.replyNotification();
+        if (!item || item->reply == NotificationReply::None) break;
+        const auto selected = *item;
+        const auto draft = panel.replyText();
+        const bool sent = selected.reply == NotificationReply::Telegram ? telegram_reply::send(selected, notifications_, draft) :
+                          whatsapp_reply::transfer(selected, notifications_, draft, settings_.language);
+        const auto current = std::ranges::find_if(screens_, [source](const auto& entry) {
+            return entry.second.panel->handle() == source;
+        });
+        if (current != screens_.end()) {
+            auto& target = *current->second.panel;
+            const auto* active = target.replyNotification();
+            if (active && active->key() == selected.key()) target.finishReply(sent);
+        }
         break;
     }
     case IslandCommand::DismissNotification:

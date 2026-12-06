@@ -1,11 +1,13 @@
 {
   "manifest_version": 2,
   "name": "Dynamic Island · WhatsApp",
-  "version": "0.1.0",
+  "description": "Send replies you write in Dynamic Island for Windows through WhatsApp Web using the local Windows companion.",
+  "version": "0.2.0",
   "browser_specific_settings": {
     "gecko": {
       "id": "whatsapp-reply@dynamic-island-for-windows",
-      "data_collection_permissions": { "required": ["none"] }
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["personalCommunications"] }
     }
   },
   "permissions": ["nativeMessaging", "https://web.whatsapp.com/*"],

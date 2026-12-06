@@ -1,4 +1,6 @@
 #include "island_panel.h"
+#include "telegram_reply.h"
+#include "whatsapp_reply.h"
 
 #include <commctrl.h>
 #include <windowsx.h>
@@ -218,7 +220,7 @@ void IslandPanel::dismissBanner() {
 }
 
 void IslandPanel::announce(const AppNotification& item) {
-    if (fullScreen_ || !view_.canShowBanner(item) || !SetTimer(window_, bannerTimer, bannerDuration, nullptr)) return;
+    if (replyOpen() || fullScreen_ || !view_.canShowBanner(item) || !SetTimer(window_, bannerTimer, bannerDuration, nullptr)) return;
     bannerUntil_ = GetTickCount64() + bannerDuration;
     hideTooltip();
     view_.showBanner(item);
@@ -237,6 +239,7 @@ void IslandPanel::setExpanded(bool expanded) {
     endSliderDrag();
     hideTooltip();
     if (view_.hasBanner()) clearBanner();
+    closeReply();
     view_.setExpanded(expanded);
     render();
 }
@@ -247,6 +250,7 @@ void IslandPanel::showSettings(bool open) {
         endLayoutDrag(false);
         endSliderDrag();
         hideTooltip();
+        closeReply();
         view_.setSettingsOpen(open);
         command(IslandCommand::TabChanged);
         render();
@@ -255,6 +259,7 @@ void IslandPanel::showSettings(bool open) {
 
 void IslandPanel::render() {
     layoutChanged_ = false;
+    if (replyOpen() && !view_.replyNotification()) closeReply();
     if (!view_.expanded() && ((!view_.showCompact() && !view_.hasBanner()) || fullScreen_)) {
         if (animating_) {
             KillTimer(window_, animationTimer);
@@ -268,7 +273,7 @@ void IslandPanel::render() {
     }
 
     const float scale = std::max(96u, GetDpiForWindow(window_)) / 96.0f;
-    const bool moreFrames = view_.draw(window_, workArea_, scale, animate_);
+    const bool moreFrames = view_.draw(window_, workArea_, scale, animate_, replyOpen() ? &replyEditor_ : nullptr);
     if (moreFrames && !animating_) {
         animating_ = SetTimer(window_, animationTimer, 15, nullptr) != 0;
     } else if (!moreFrames && animating_) {
@@ -280,6 +285,57 @@ void IslandPanel::render() {
     } else if (!IsWindowVisible(window_)) {
         ShowWindow(window_, SW_SHOWNOACTIVATE);
     }
+}
+
+void IslandPanel::startReply(const AppNotification& item) {
+    if (replyOpen() || item.reply == NotificationReply::None) return;
+    const int limit = item.reply == NotificationReply::Telegram ? telegram_reply::maxTextLength : whatsapp_reply::maxTextLength;
+    if (!replyEditor_.open(window_, limit)) return;
+    cancelTabHover();
+    hideTooltip();
+    view_.setReply(item.key());
+    if (view_.banner()) {
+        KillTimer(window_, bannerTimer);
+        bannerUntil_ = 0;
+    }
+    render();
+    SetForegroundWindow(window_);
+    replyEditor_.focus();
+}
+
+void IslandPanel::closeReply() {
+    if (!replyOpen()) return;
+    view_.setReply(std::nullopt);
+    replySending_ = false;
+    replyEditor_.close();
+    if (view_.banner() && !bannerUntil_) {
+        if (SetTimer(window_, bannerTimer, bannerDuration, nullptr)) bannerUntil_ = GetTickCount64() + bannerDuration;
+        else view_.closeBanner();
+    }
+}
+
+void IslandPanel::submitReply() {
+    if (replySending_ || !view_.replyNotification() || replyEditor_.text().find_first_not_of(L" \t\r\n") == std::wstring::npos) return;
+    replySending_ = true;
+    view_.setReplyReady(false);
+    EnableWindow(replyEditor_.handle(), FALSE);
+    hideTooltip();
+    render();
+    command(IslandCommand::SendNotificationReply);
+}
+
+void IslandPanel::finishReply(bool sent) {
+    if (!replySending_) return;
+    if (sent) {
+        closeReply();
+    } else {
+        replySending_ = false;
+        EnableWindow(replyEditor_.handle(), TRUE);
+        view_.setReplyReady(true);
+        view_.setReplyError(true);
+        replyEditor_.focus();
+    }
+    render();
 }
 
 void IslandPanel::command(IslandCommand action, int value) const {
@@ -296,6 +352,7 @@ void IslandPanel::changeTab(IslandTab tab) {
         cancelTabHover();
         endSliderDrag();
         hideTooltip();
+        closeReply();
         view_.setTab(tab);
         command(IslandCommand::TabChanged);
         render();
@@ -303,7 +360,7 @@ void IslandPanel::changeTab(IslandTab tab) {
 }
 
 void IslandPanel::scheduleTabHover(IslandHit hit) {
-    const bool expanded = view_.expanded() && !view_.settingsOpen();
+    const bool expanded = view_.expanded() && !view_.settingsOpen() && !replyOpen();
     const bool differentTab = expanded &&
         ((hit.kind == IslandHit::Tab && hit.index != static_cast<int>(view_.tab())) ||
          (hit.kind == IslandHit::NotificationTab && view_.tab() != IslandTab::Notifications));
@@ -505,11 +562,40 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         break;
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC:
+        if (reinterpret_cast<HWND>(lParam) == replyEditor_.handle() && replyOpen()) {
+            return reinterpret_cast<LRESULT>(replyEditor_.colors(reinterpret_cast<HDC>(wParam)));
+        }
+        break;
+    case WM_COMMAND:
+        if (replyOpen() && reinterpret_cast<HWND>(lParam) == replyEditor_.handle() && HIWORD(wParam) == EN_CHANGE) {
+            view_.setReplyReady(replyEditor_.text().find_first_not_of(L" \t\r\n") != std::wstring::npos);
+            view_.setReplyError(false);
+            return 0;
+        }
+        break;
+    case replyRedrawMessage:
+        if (replyOpen()) render();
+        return 0;
+    case replySubmitMessage:
+        submitReply();
+        return 0;
+    case replyCancelMessage:
+        if (replyOpen() && !replySending_) {
+            closeReply();
+            render();
+        }
+        return 0;
     case WM_SETCURSOR:
         if (LOWORD(lParam) == HTCLIENT) {
             POINT pointer{};
             if (GetCursorPos(&pointer) && ScreenToClient(window, &pointer)) {
                 const auto action = layoutDrag_ ? layoutDrag_->action.kind : view_.hitTest(pointer).kind;
+                if (action == IslandHit::ReplyInput) {
+                    SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                    return TRUE;
+                }
                 if (action == IslandHit::MoveIsland || action == IslandHit::ResizeIsland) {
                     SetCursor(LoadCursorW(nullptr, action == IslandHit::MoveIsland ? IDC_SIZEALL : IDC_SIZEWE));
                     return TRUE;
@@ -537,7 +623,8 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
                                  hit.kind == IslandHit::MediaNext || hit.kind == IslandHit::MediaFavorite || hit.kind == IslandHit::NotificationTab ||
                                  hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::NotificationBanner ||
                                  hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotificationBanner ||
-                                 hit.kind == IslandHit::ReplyWhatsApp || hit.kind == IslandHit::ReplyWhatsAppBanner ||
+                                 hit.kind == IslandHit::ReplyNotification || hit.kind == IslandHit::ReplyNotificationBanner ||
+                                 hit.kind == IslandHit::SendReply || hit.kind == IslandHit::CancelReply ||
                                  hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow ||
                                  (isSideEdge(view_.edge()) && hit.kind == IslandHit::Tab) ||
                                  (view_.iconsOnly() && hit.kind == IslandHit::Window);
@@ -584,8 +671,18 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             showTooltip(view_.batteryHint(hit.index), point);
         } else if (hit.kind == IslandHit::NotificationBanner) {
             showTooltip(view_.labels().openNotificationApp, point);
-        } else if (hit.kind == IslandHit::ReplyWhatsApp || hit.kind == IslandHit::ReplyWhatsAppBanner) {
-            showTooltip(view_.labels().replyInZen, point);
+        } else if (hit.kind == IslandHit::ReplyNotification || hit.kind == IslandHit::ReplyNotificationBanner) {
+            const auto* item = hit.kind == IslandHit::ReplyNotificationBanner ? view_.banner() : view_.notification(hit.index);
+            if (item) showTooltip(item->reply == NotificationReply::Telegram ? view_.labels().replyToTelegram : view_.labels().replyInZen, point);
+        } else if (hit.kind == IslandHit::SendReply) {
+            if (const auto* item = view_.replyNotification()) {
+                const bool telegram = item->reply == NotificationReply::Telegram;
+                const auto& labels = view_.labels();
+                showTooltip(view_.replyError() ? (telegram ? labels.replyTelegramUnavailable : labels.replyZenUnavailable) :
+                            (telegram ? labels.replySend : labels.replyOpenZen), point);
+            }
+        } else if (hit.kind == IslandHit::CancelReply) {
+            showTooltip(view_.labels().replyCancel, point);
         } else if (hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::DismissNotificationBanner) {
             const auto* item = hit.kind == IslandHit::DismissNotification ? view_.notification(hit.index) : view_.banner();
             showTooltip(item && item->isLocal() ? view_.labels().dismiss : view_.labels().dismissNotification, point);
@@ -630,6 +727,13 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         pressedNotification_.reset();
         pressedNotificationAction_ = hit.kind;
         pressedFavoriteRevision_ = 0;
+        if (hit.kind == IslandHit::ReplyInput) {
+            if (!replySending_) {
+                SetForegroundWindow(window_);
+                replyEditor_.click(point, message, wParam);
+            }
+            return 0;
+        }
         if (hit.kind == IslandHit::MediaFavorite) {
             if (const auto* track = openMediaTrack(); track && !favoriteBusy(track->favorite)) {
                 pressedFavoriteRevision_ = track->revision;
@@ -637,13 +741,15 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             }
         }
         if (hit.kind == IslandHit::NotificationBanner || hit.kind == IslandHit::DismissNotificationBanner ||
-            hit.kind == IslandHit::ReplyWhatsAppBanner) {
+            hit.kind == IslandHit::ReplyNotificationBanner) {
             if (const auto* item = view_.banner()) pressedNotification_ = item->key();
         } else if (hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotification ||
-                   hit.kind == IslandHit::ReplyWhatsApp) {
+                   hit.kind == IslandHit::ReplyNotification) {
             if (const auto* item = view_.notification(hit.index)) {
                 pressedNotification_ = item->key();
             }
+        } else if (hit.kind == IslandHit::SendReply || hit.kind == IslandHit::CancelReply) {
+            if (const auto* item = view_.replyNotification()) pressedNotification_ = item->key();
         }
         if (hit.kind != IslandHit::None && hit.kind != IslandHit::Expand && hit.kind != IslandHit::Collapse &&
             hit.kind != IslandHit::Window && hit.kind != IslandHit::Tab &&
@@ -695,23 +801,34 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         case IslandHit::ClearNotifications:
             if (pressedAction == hit.kind) command(IslandCommand::ClearNotifications);
             break;
+        case IslandHit::SendReply:
+        case IslandHit::CancelReply:
+            if (const auto* item = view_.replyNotification();
+                item && pressed && item->key() == *pressed && hit.kind == pressedAction && !replySending_) {
+                if (hit.kind == IslandHit::SendReply) submitReply();
+                else {
+                    closeReply();
+                    render();
+                }
+            }
+            break;
         case IslandHit::NotificationBanner:
         case IslandHit::DismissNotificationBanner:
-        case IslandHit::ReplyWhatsAppBanner:
+        case IslandHit::ReplyNotificationBanner:
             if (const auto* item = view_.banner();
                 item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
-                if (hit.kind == IslandHit::ReplyWhatsAppBanner) command(IslandCommand::ReplyWhatsAppBanner);
+                if (hit.kind == IslandHit::ReplyNotificationBanner) startReply(*item);
                 else command(hit.kind == IslandHit::NotificationBanner ? IslandCommand::OpenNotificationBanner :
                              IslandCommand::DismissNotificationBanner);
             }
             break;
         case IslandHit::NotificationRow:
         case IslandHit::DismissNotification:
-        case IslandHit::ReplyWhatsApp:
+        case IslandHit::ReplyNotification:
             if (const auto* item = view_.notification(hit.index);
                 item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
                 if (hit.kind == IslandHit::DismissNotification) command(IslandCommand::DismissNotification, hit.index);
-                else if (hit.kind == IslandHit::ReplyWhatsApp) command(IslandCommand::ReplyWhatsApp, hit.index);
+                else if (hit.kind == IslandHit::ReplyNotification) startReply(*item);
                 else if (!item->appId.empty()) command(IslandCommand::OpenNotificationApp, hit.index);
             }
             break;
@@ -778,6 +895,11 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         }
         return 0;
     case WM_KEYDOWN:
+        if (replyOpen() && wParam == VK_ESCAPE && !replySending_) {
+            closeReply();
+            render();
+            return 0;
+        }
         if (layoutDrag_ && wParam == VK_ESCAPE) {
             endLayoutDrag(false);
             return 0;

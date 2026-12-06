@@ -27,7 +27,8 @@ std::string jsonString(std::wstring_view value) {
 
 bool writeFrame(HANDLE output, const whatsapp_reply::Draft& draft) {
     const auto json = "{\"title\":" + jsonString(draft.title) + ",\"text\":" + jsonString(draft.text) +
-                      ",\"english\":" + (draft.english ? "true}" : "false}");
+                      ",\"preview\":" + jsonString(draft.preview) + ",\"toastTag\":" + jsonString(draft.toastTag) +
+                      ",\"tagSeed\":" + std::to_string(draft.tagSeed) + ",\"english\":" + (draft.english ? "true}" : "false}");
     const auto length = static_cast<std::uint32_t>(json.size());
     DWORD written{};
     return WriteFile(output, &length, sizeof(length), &written, nullptr) && written == sizeof(length) &&
@@ -53,7 +54,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         DisconnectNamedPipe(pipe);
         if (!gotDraft) continue;
         draft.title[200] = L'\0';
-        draft.text[2000] = L'\0';
+        draft.text[whatsapp_reply::maxTextLength] = L'\0';
+        draft.preview[480] = L'\0';
+        draft.toastTag[10] = L'\0';
         if (draft.text[0] && !writeFrame(output, draft)) break;
     }
     CloseHandle(pipe);

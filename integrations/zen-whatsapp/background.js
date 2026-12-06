@@ -2,6 +2,7 @@ const whatsApp = "https://web.whatsapp.com/";
 const draftLifetime = 5 * 60 * 1000;
 let port;
 let pending;
+let requests = Promise.resolve();
 
 function clearPending(request) {
     if (pending !== request) return;
@@ -36,6 +37,24 @@ async function openDraft(message) {
 
     const tabs = await browser.tabs.query({ url: `${whatsApp}*` });
     if (pending !== request) return;
+    if (tabs.length === 1 && /^\d{10}$/.test(message.toastTag) && Number.isInteger(message.tagSeed) &&
+        message.tagSeed >= 0 && message.tagSeed <= 0xffffffff && typeof message.preview === "string" && message.preview) {
+        const tabId = tabs[0].id;
+        const supported = await browser.tabs.sendMessage(tabId, { type: "whatsapp-can-send" }, { frameId: 0 }).catch(() => false);
+        let timeout;
+        const result = supported === true ? await Promise.race([browser.tabs.sendMessage(tabId, {
+            ...request.draft, type: "whatsapp-send", preview: message.preview, toastTag: message.toastTag,
+            tagSeed: message.tagSeed, expires: Date.now() + 5000
+        }, { frameId: 0 }).catch(() => "unconfirmed"), new Promise(resolve => {
+            timeout = setTimeout(() => resolve("unconfirmed"), 6000);
+        })]).finally(() => clearTimeout(timeout)) : "fallback";
+        if (result === "submitted") {
+            clearPending(request);
+            return;
+        }
+        if (result === "prepared" || result === "unconfirmed") request.draft.status = result;
+    }
+    if (pending !== request) return;
     tabs.sort((left, right) => (right.lastAccessed ?? 0) - (left.lastAccessed ?? 0));
     const tab = tabs[0] ?? await browser.tabs.create({ url: whatsApp, active: true });
     if (pending !== request) return;
@@ -61,7 +80,7 @@ function connect() {
     port = connection;
     void browser.browserAction.setBadgeText({ text: "" });
     connection.onMessage.addListener(message => {
-        void openDraft(message).catch(() => browser.browserAction.setBadgeText({ text: "!" }));
+        requests = requests.then(() => openDraft(message)).catch(() => browser.browserAction.setBadgeText({ text: "!" }));
     });
     connection.onDisconnect.addListener(() => {
         if (port !== connection) return;

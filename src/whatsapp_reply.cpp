@@ -1,14 +1,51 @@
 #include "whatsapp_reply.h"
 
-#include "app_resources.h"
+#include "windows_toast.h"
 
 #include <algorithm>
+#include <bit>
 #include <iterator>
 
 namespace whatsapp_reply {
 namespace {
 
-bool transfer(const Draft& draft) {
+void attachOriginalToast(Draft& draft, const AppNotification& item, const NotificationInbox& inbox) {
+    if (!inbox.isCurrent(item)) return;
+    const auto toast = readWindowsToast(item, {L"/toast/@launch", L"/toast/visual/binding/text[1]", L"/toast/visual/binding/text[2]"});
+    if (!toast || toast->tag.size() != 10 || !std::ranges::all_of(toast->tag, [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; })) return;
+    const auto& launch = toast->fields[0];
+    const auto& title = toast->fields[1];
+    const auto& preview = toast->fields[2];
+    constexpr std::wstring_view profileKey = L"\nprofile\n";
+    const auto key = launch.find(profileKey);
+    if (key == std::wstring::npos || launch.find(L"\"origin\":\"https://web.whatsapp.com\"") == std::wstring::npos ||
+        title.empty() || title.size() >= std::size(draft.title) || preview.empty() || preview.size() >= std::size(draft.preview)) return;
+    const auto start = key + profileKey.size();
+    const auto end = launch.find(L'\n', start);
+    if (end == std::wstring::npos || end == start || end - start > 1024) return;
+
+    // Gecko hashes the profile, origin and web notification tag into the Windows tag.
+    // Pass only the hash prefix to the extension, keeping the local profile path in the island.
+    const auto prefix = launch.substr(start, end - start) + L"https://web.whatsapp.com#tag:";
+    std::uint32_t seed{};
+    for (const wchar_t unit : prefix) seed = (std::rotl(seed, 5) ^ static_cast<std::uint32_t>(unit)) * 0x9E3779B9u;
+    std::ranges::fill(draft.title, L'\0');
+    std::ranges::copy(title, draft.title);
+    std::ranges::copy(preview, draft.preview);
+    std::ranges::copy(toast->tag, draft.toastTag);
+    draft.tagSeed = seed;
+}
+
+} // namespace
+
+bool transfer(const AppNotification& item, const NotificationInbox& inbox, std::wstring_view text, Language language) {
+    if (item.reply != NotificationReply::WhatsAppZen || text.empty() || text.size() > maxTextLength) return false;
+    Draft draft;
+    std::ranges::copy(std::wstring_view(item.title).substr(0, std::size(draft.title) - 1), draft.title);
+    std::ranges::copy(text, draft.text);
+    draft.english = language == Language::English;
+    attachOriginalToast(draft, item, inbox);
+
     const auto name = pipeName();
     const HANDLE pipe = CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) return false;
@@ -16,55 +53,6 @@ bool transfer(const Draft& draft) {
     const bool success = WriteFile(pipe, &draft, sizeof(draft), &written, nullptr) && written == sizeof(draft);
     CloseHandle(pipe);
     return success;
-}
-
-struct ReplyDialog {
-    Draft draft;
-    const InterfaceText& strings;
-};
-
-INT_PTR CALLBACK dialogProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_INITDIALOG) {
-        const auto& state = *reinterpret_cast<ReplyDialog*>(lParam);
-        SetWindowLongPtrW(dialog, DWLP_USER, lParam);
-        SetWindowTextW(dialog, state.strings.replyInZen);
-        SetDlgItemTextW(dialog, IDC_REPLY_RECIPIENT, state.draft.title[0] ? state.draft.title : L"WhatsApp Web");
-        SetDlgItemTextW(dialog, IDOK, state.strings.replyOpenZen);
-        SetDlgItemTextW(dialog, IDCANCEL, state.strings.replyCancel);
-        SendDlgItemMessageW(dialog, IDC_REPLY_TEXT, EM_SETLIMITTEXT, std::size(state.draft.text) - 1, 0);
-        EnableWindow(GetDlgItem(dialog, IDOK), FALSE);
-        return TRUE;
-    }
-    if (message != WM_COMMAND) return FALSE;
-    auto& state = *reinterpret_cast<ReplyDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
-    switch (LOWORD(wParam)) {
-    case IDC_REPLY_TEXT:
-        if (HIWORD(wParam) == EN_CHANGE) {
-            GetDlgItemTextW(dialog, IDC_REPLY_TEXT, state.draft.text, static_cast<int>(std::size(state.draft.text)));
-            EnableWindow(GetDlgItem(dialog, IDOK), std::wstring_view(state.draft.text).find_first_not_of(L" \t\r\n") !=
-                                                   std::wstring_view::npos);
-        }
-        return TRUE;
-    case IDOK:
-        if (!IsWindowEnabled(GetDlgItem(dialog, IDOK))) return TRUE;
-        if (transfer(state.draft)) EndDialog(dialog, IDOK);
-        else MessageBoxW(dialog, state.strings.replyZenUnavailable, state.strings.replyInZen, MB_OK | MB_ICONINFORMATION);
-        return TRUE;
-    case IDCANCEL:
-        EndDialog(dialog, IDCANCEL);
-        return TRUE;
-    }
-    return FALSE;
-}
-
-} // namespace
-
-void compose(HWND owner, std::wstring_view title, Language language) {
-    ReplyDialog state{{}, interfaceText(language)};
-    state.draft.english = language == Language::English;
-    std::ranges::copy(title.substr(0, std::size(state.draft.title) - 1), state.draft.title);
-    DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_WHATSAPP_REPLY), owner,
-                    dialogProcedure, reinterpret_cast<LPARAM>(&state));
 }
 
 } // namespace whatsapp_reply

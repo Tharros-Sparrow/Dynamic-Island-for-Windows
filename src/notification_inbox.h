@@ -9,6 +9,7 @@
 
 enum class NotificationStatus { Off, Requesting, Loading, PermissionRequired, Denied, Unavailable, Ready };
 enum class NotificationKind { Windows, BatteryLow, BatteryCritical };
+enum class NotificationReply { None, WhatsAppZen, Telegram };
 
 struct NotificationKey {
     std::uint32_t id{};
@@ -25,7 +26,7 @@ struct AppNotification {
     std::wstring body;
     std::wstring appId;
     NotificationKind kind{NotificationKind::Windows};
-    bool whatsappInZen{};
+    NotificationReply reply{NotificationReply::None};
     bool isLocal() const { return kind != NotificationKind::Windows; }
     NotificationKey key() const { return {id, created, isLocal()}; }
     bool operator==(const AppNotification&) const = default;
@@ -48,6 +49,7 @@ public:
     void checkPermissionRequest();
     void dismiss(std::span<const NotificationKey> keys);
     std::shared_ptr<const NotificationSnapshot> snapshot() const;
+    bool isCurrent(const AppNotification& notification) const;
 
 private:
     struct State;
