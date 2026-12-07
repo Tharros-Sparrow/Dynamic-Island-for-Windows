@@ -56,7 +56,7 @@ bool send(const AppNotification& item, const NotificationInbox& inbox, std::wstr
         L"[@activationType='background' and @hint-inputId='fastReply']/@arguments"
     });
     if (!toast) return false;
-    const auto action = parseAction(toast->fields[1], toast->fields[0]);
+    const auto action = parseAction((*toast)[1], (*toast)[0]);
     if (!action || !telegramIsRunning(action->process) || !inbox.isCurrent(item)) return false;
 
     return activateWindowsToastReply(telegramActivatorId, item, action->arguments, L"fastReply", text);

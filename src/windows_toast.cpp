@@ -20,11 +20,6 @@ struct ToastActivationCallback : IUnknown {
 
 constexpr GUID toastCallbackId{0x53e31837, 0x6600, 0x4a81, {0x93, 0x95, 0x75, 0xcf, 0xfe, 0x74, 0x6f, 0x94}};
 
-struct ToastRecord {
-    std::wstring xml;
-    std::wstring tag;
-};
-
 template<class T>
 struct Release {
     void operator()(T* object) const { object->Release(); }
@@ -87,10 +82,10 @@ std::wstring decodePayload(const char* payload, int size) {
     return result;
 }
 
-ToastRecord notificationXml(const std::wstring& database, const AppNotification& item) {
+std::wstring notificationXml(const std::wstring& database, const AppNotification& item) {
     // UserNotificationListener supplies the ID, but only the original toast holds its reply action.
     // Query a single record by sender, ID and arrival time. Open the Windows store read-only.
-    constexpr char query[] = "SELECT n.Payload, n.Tag FROM Notification AS n "
+    constexpr char query[] = "SELECT n.Payload FROM Notification AS n "
                              "JOIN NotificationHandler AS h ON h.RecordId=n.HandlerId "
                              "WHERE n.Id=?1 AND h.PrimaryId=?2 AND n.ArrivalTime=?3 AND n.Type='toast' COLLATE NOCASE LIMIT 1";
     constexpr int sqliteReadOnly = 1;
@@ -116,9 +111,7 @@ ToastRecord notificationXml(const std::wstring& database, const AppNotification&
     const auto* payload = static_cast<const char*>(sqlite.columnBlob(statement.get(), 0));
     const int size = sqlite.columnBytes(statement.get(), 0);
     if (!payload || size <= 0 || size > 65536) return {};
-    const auto* tag = static_cast<const char*>(sqlite.columnBlob(statement.get(), 1));
-    const int tagSize = sqlite.columnBytes(statement.get(), 1);
-    return {decodePayload(payload, size), tag && tagSize <= 64 ? decodePayload(tag, tagSize) : std::wstring{}};
+    return decodePayload(payload, size);
 }
 
 std::wstring nodeText(IXMLDOMDocument2& document, const wchar_t* xpath) {
@@ -137,15 +130,16 @@ std::wstring nodeText(IXMLDOMDocument2& document, const wchar_t* xpath) {
 
 } // namespace
 
-std::optional<WindowsToast> readWindowsToast(const AppNotification& item, std::initializer_list<const wchar_t*> selectors) {
+std::optional<std::vector<std::wstring>> readWindowsToast(const AppNotification& item,
+                                                          std::initializer_list<const wchar_t*> selectors) {
     PWSTR local{};
     const auto folder = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
     const std::wstring database = SUCCEEDED(folder) && local ? std::wstring(local) + L"\\Microsoft\\Windows\\Notifications\\wpndatabase.db" : L"";
     CoTaskMemFree(local);
     if (database.empty()) return {};
 
-    auto toast = notificationXml(database, item);
-    if (toast.xml.empty()) return {};
+    const auto xml = notificationXml(database, item);
+    if (xml.empty()) return {};
     IXMLDOMDocument2* rawDocument{};
     const HRESULT created = CoCreateInstance(__uuidof(DOMDocument60), nullptr, CLSCTX_INPROC_SERVER,
                                               __uuidof(IXMLDOMDocument2), reinterpret_cast<void**>(&rawDocument));
@@ -153,16 +147,16 @@ std::optional<WindowsToast> readWindowsToast(const AppNotification& item, std::i
     if (FAILED(created) || !document) return {};
     document->put_async(VARIANT_FALSE);
     document->put_resolveExternals(VARIANT_FALSE);
-    BSTR source = SysAllocStringLen(toast.xml.data(), static_cast<UINT>(toast.xml.size()));
+    BSTR source = SysAllocStringLen(xml.data(), static_cast<UINT>(xml.size()));
     VARIANT_BOOL valid{};
     const auto loaded = document->loadXML(source, &valid);
     SysFreeString(source);
     if (FAILED(loaded) || valid != VARIANT_TRUE) return {};
 
-    WindowsToast result{std::move(toast.tag), {}};
-    result.fields.reserve(selectors.size());
-    for (const auto* selector : selectors) result.fields.push_back(nodeText(*document, selector));
-    return result;
+    std::vector<std::wstring> fields;
+    fields.reserve(selectors.size());
+    for (const auto* selector : selectors) fields.push_back(nodeText(*document, selector));
+    return fields;
 }
 
 bool activateWindowsToastReply(const GUID& activatorId, const AppNotification& item, const std::wstring& arguments,

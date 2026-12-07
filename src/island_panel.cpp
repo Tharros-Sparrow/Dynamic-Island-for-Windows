@@ -673,20 +673,16 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             showTooltip(view_.labels().openNotificationApp, point);
         } else if (hit.kind == IslandHit::ReplyNotification || hit.kind == IslandHit::ReplyNotificationBanner) {
             const auto* item = hit.kind == IslandHit::ReplyNotificationBanner ? view_.banner() : view_.notification(hit.index);
-            if (item) showTooltip(item->reply == NotificationReply::Telegram ? view_.labels().replyToTelegram : view_.labels().replyInZen, point);
+            if (item) {
+                const auto& labels = view_.labels();
+                showTooltip(item->reply == NotificationReply::Telegram ? labels.replyToTelegram : labels.replyToWhatsAppDesktop, point);
+            }
         } else if (hit.kind == IslandHit::SendReply) {
             if (const auto* item = view_.replyNotification()) {
                 const auto& labels = view_.labels();
-                const wchar_t* hint = item->reply == NotificationReply::WhatsAppZen ? labels.replyOpenZen : labels.replySend;
-                if (view_.replyError()) {
-                    switch (item->reply) {
-                    case NotificationReply::Telegram: hint = labels.replyTelegramUnavailable; break;
-                    case NotificationReply::WhatsAppDesktop: hint = labels.replyWhatsAppDesktopUnavailable; break;
-                    case NotificationReply::WhatsAppZen: hint = labels.replyZenUnavailable; break;
-                    case NotificationReply::None: break;
-                    }
-                }
-                showTooltip(hint, point);
+                const auto* error = item->reply == NotificationReply::Telegram ? labels.replyTelegramUnavailable :
+                                                                                 labels.replyWhatsAppDesktopUnavailable;
+                showTooltip(view_.replyError() ? error : labels.replySend, point);
             }
         } else if (hit.kind == IslandHit::CancelReply) {
             showTooltip(view_.labels().replyCancel, point);

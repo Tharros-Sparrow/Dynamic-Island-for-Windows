@@ -10,6 +10,8 @@ Dynamic Island for Windows is a native C++ desktop panel for Windows 10 and 11. 
 
 Download `Dynamic-Island-for-Windows-x64.zip` from [GitHub Releases](https://github.com/Tharros-Sparrow/Dynamic-Island-for-Windows/releases), extract the archive to a folder, and run `Dynamic-Island-for-Windows.exe`. GitHub also provides source archives for each release tag.
 
+If the published ZIP predates a feature described below, follow [Build from source](#build-from-source) to package the current code.
+
 Move the pointer to the compact island or press **Ctrl+Alt+Space** to open the panel. Use the gear icon to open settings. The **Layout** page has handles for dragging the island to an edge or corner and resizing it. The tray icon gives you access to the panel and the exit command.
 
 ### Features
@@ -23,15 +25,19 @@ Move the pointer to the compact island or press **Ctrl+Alt+Space** to open the p
 
 ### Notifications and replies
 
-Enable access in the island’s **Notifications** section and confirm the Windows permission prompt. The option to show banners only in the island controls Windows pop-up banners.
+Enable access in the island’s **Notifications** section and confirm the Windows permission prompt. Select a notification to open its app, or use **×** to dismiss it. **Show banners only in the island** hides Windows notification pop-ups while the island handles them.
 
-**Telegram Desktop.** Click **Reply** on the notification to type directly in its card. Quick replies use the original Windows notification’s reply action and require Telegram Desktop to be running.
+When a notification offers **Reply**, select it, type in the card, and press **Send** or **Enter**.
 
-**WhatsApp Web in Zen.** Use a build that includes `island-whatsapp-host.exe` and the `zen-whatsapp` folder. If your release ZIP predates the integration, build the current source using the commands below.
+#### Telegram Desktop
 
-1. In PowerShell, from the extracted Windows bundle or build output folder, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\zen-whatsapp\register.ps1` to register the local bridge for your Windows account. Run it again if you move the bundle to a different folder.
-2. Download the [Mozilla-signed WhatsApp extension](https://addons.mozilla.org/firefox/downloads/file/5361996/4cfed661345440ff96a3-0.2.0.xpi). In Zen, open `about:addons`, use the gear menu, and choose **Install Add-on From File**. The signed extension stays installed after a restart. [Zen extension settings](https://docs.zen-browser.app/user-manual/extensions)
-3. Keep WhatsApp Web signed in, allow site notifications, and use **Reply** in the island. With one WhatsApp Web tab open, the extension can send in the background when it verifies the active chat against the notification. If verification fails, the extension offers a draft for manual sending in WhatsApp Web.
+Keep Telegram Desktop running and allow its Windows notifications. The island uses the quick-reply action attached to the original notification.
+
+#### WhatsApp Desktop
+
+Sign in to the Microsoft Store version of WhatsApp Desktop, allow its Windows notifications, and leave the app running. Use **Reply** on a fresh WhatsApp Desktop notification in the island. The button appears when WhatsApp includes a native reply field and a background action.
+
+The island passes the text to WhatsApp Desktop using the original notification action, which identifies the conversation. The activation interface was checked with WhatsApp Desktop 2.2647.101.0. End-to-end delivery still needs verification with a live incoming message.
 
 ### Build from source
 
@@ -55,6 +61,8 @@ Dynamic Island for Windows — нативная панель на C++ для Win
 
 Скачайте `Dynamic-Island-for-Windows-x64.zip` на странице [GitHub Releases](https://github.com/Tharros-Sparrow/Dynamic-Island-for-Windows/releases), распакуйте архив в папку и запустите `Dynamic-Island-for-Windows.exe`. Для каждого тега релиза GitHub также предоставляет архивы исходного кода.
 
+Если опубликованный ZIP вышел раньше нужной функции, соберите текущий код по инструкции [ниже](#сборка-из-исходного-кода).
+
 Наведите курсор на компактный остров или нажмите **Ctrl+Alt+Space**, чтобы раскрыть панель. Шестерёнка открывает настройки. В разделе **Размер и положение** есть ручки для перетаскивания острова к краю или углу экрана и изменения его размера. Меню значка в области уведомлений позволяет открыть панель и выйти из приложения.
 
 ### Возможности
@@ -68,15 +76,19 @@ Dynamic Island for Windows — нативная панель на C++ для Win
 
 ### Уведомления и ответы
 
-Включите доступ в разделе **Уведомления** острова и подтвердите разрешение Windows. Настройка «Баннеры только в острове» управляет всплывающими баннерами Windows.
+Включите доступ в разделе **Уведомления** острова и подтвердите разрешение Windows. Нажатие на уведомление открывает приложение, а кнопка **×** закрывает отдельное уведомление. Настройка **Баннеры только в острове** скрывает всплывающие баннеры Windows, пока остров обрабатывает уведомления.
 
-**Telegram Desktop.** Нажмите **Ответить** в уведомлении, чтобы ввести текст прямо в карточке. Быстрый ответ использует действие исходного уведомления Windows и требует запущенного Telegram Desktop.
+Если в карточке есть кнопка **Ответить**, нажмите её, введите текст и выберите **Отправить** или нажмите **Enter**.
 
-**WhatsApp Web в Zen.** Используйте сборку, в которой есть `island-whatsapp-host.exe` и папка `zen-whatsapp`. Если ваш архив релиза выпущен до появления интеграции, соберите текущий код по командам ниже.
+#### Telegram Desktop
 
-1. Откройте PowerShell в распакованной папке приложения или в папке с готовой сборкой. Выполните `powershell -NoProfile -ExecutionPolicy Bypass -File .\zen-whatsapp\register.ps1`, чтобы зарегистрировать локальный мост для своей учётной записи Windows. После переноса сборки в другую папку запустите скрипт повторно.
-2. Скачайте [подписанное Mozilla расширение WhatsApp](https://addons.mozilla.org/firefox/downloads/file/5361996/4cfed661345440ff96a3-0.2.0.xpi). В Zen откройте `about:addons`, нажмите шестерёнку и выберите **Установить дополнение из файла**. Подписанное расширение сохраняется после перезапуска браузера. [Настройки расширений Zen](https://docs.zen-browser.app/user-manual/extensions)
-3. Войдите в WhatsApp Web, разрешите уведомления сайта и используйте кнопку **Ответить** в острове. Если открыта одна вкладка WhatsApp Web и расширению удалось сопоставить активный чат с уведомлением, оно может отправить ответ в фоне. Если подтвердить чат не удалось, расширение покажет черновик для ручной отправки в WhatsApp Web.
+Оставьте Telegram Desktop запущенным и разрешите его уведомления в Windows. Остров использует действие быстрого ответа из исходного уведомления.
+
+#### WhatsApp Desktop
+
+Войдите в WhatsApp Desktop из Microsoft Store, разрешите его уведомления в Windows и оставьте приложение запущенным. Нажмите **Ответить** на свежем уведомлении WhatsApp Desktop в острове. Кнопка появляется, если WhatsApp добавил в уведомление штатное поле ввода и действие фонового ответа.
+
+Остров передаёт текст WhatsApp Desktop через исходное действие уведомления, которое определяет нужный чат. Подключение к обработчику проверено на WhatsApp Desktop 2.2647.101.0. Доставку реального ответа ещё предстоит проверить на свежем сообщении.
 
 ### Сборка из исходного кода
 

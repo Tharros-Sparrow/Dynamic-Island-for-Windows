@@ -2,7 +2,6 @@
 
 #include "notification_abi.h"
 #include "whatsapp_reply.h"
-#include "windows_toast.h"
 
 #include <asyncinfo.h>
 #include <roapi.h>
@@ -13,7 +12,6 @@
 #include <cwctype>
 #include <map>
 #include <mutex>
-#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -76,40 +74,6 @@ std::wstring notificationText(auto get, std::size_t limit) {
     return text;
 }
 
-bool isZen(const AppNotification& entry) {
-    return _wcsicmp(entry.source.c_str(), L"Zen") == 0 || _wcsicmp(entry.source.c_str(), L"Zen Browser") == 0 ||
-           _wcsnicmp(entry.appId.c_str(), L"Zen-", 4) == 0 || _wcsnicmp(entry.appId.c_str(), L"Zen.", 4) == 0;
-}
-
-bool isWhatsAppAttribution(std::wstring_view line) {
-    constexpr std::wstring_view whitespace = L" \t\r\n\u00a0";
-    const auto end = line.find_last_not_of(whitespace);
-    if (end == std::wstring_view::npos) return false;
-    line = line.substr(0, end + 1);
-    const auto separator = line.find_last_of(whitespace);
-    const auto host = separator == std::wstring_view::npos ? line : line.substr(separator + 1);
-    return host == L"web.whatsapp.com" || host == L"https://web.whatsapp.com";
-}
-
-std::optional<bool> isWhatsAppToast(const AppNotification& entry) {
-    // The Windows listener can omit attribution from GetTextElements. Gecko also
-    // records the page's origin in the original toast's launch arguments.
-    const auto toast = readWindowsToast(entry, {
-        L"/toast/@launch", L"/toast/visual/binding/text[@placement='attribution']", L"/toast/visual/binding/text[3]"
-    });
-    if (!toast) return std::nullopt;
-    constexpr std::wstring_view originField = L",\"origin\":\"";
-    const std::wstring_view launch = toast->fields[0];
-    const auto field = launch.find(originField);
-    if (field != std::wstring_view::npos) {
-        auto origin = launch.substr(field + originField.size());
-        origin = origin.substr(0, origin.find_first_of(L"\"^"));
-        return origin == L"https://web.whatsapp.com";
-    }
-    const auto& attribution = toast->fields[1];
-    return isWhatsAppAttribution(attribution.empty() ? toast->fields[2] : attribution);
-}
-
 struct ToastReplyCheck {
     std::optional<bool> available;
     std::chrono::steady_clock::time_point retryAfter{};
@@ -118,23 +82,14 @@ struct ToastReplyCheck {
 using ToastReplyChecks = std::map<NotificationKey, ToastReplyCheck>;
 
 void identifyWhatsAppReply(AppNotification& entry, ToastReplyChecks& checks) {
-    const bool desktop = whatsapp_reply::isDesktop(entry);
-    if (!desktop && !isZen(entry)) return;
+    if (!whatsapp_reply::isDesktop(entry)) return;
     auto& check = checks[entry.key()];
     const auto now = std::chrono::steady_clock::now();
     if (!check.available.has_value() && now >= check.retryAfter) {
-        check.available = desktop ? whatsapp_reply::hasDesktopReply(entry) : isWhatsAppToast(entry);
+        check.available = whatsapp_reply::hasDesktopReply(entry);
         check.retryAfter = now + 5s;
     }
-    const bool projectedAttribution = entry.reply == NotificationReply::WhatsAppZen;
-    if (!check.available.value_or(projectedAttribution)) {
-        entry.reply = NotificationReply::None;
-    } else if (desktop) {
-        entry.reply = NotificationReply::WhatsAppDesktop;
-    } else {
-        entry.source = L"WhatsApp Web";
-        entry.reply = NotificationReply::WhatsAppZen;
-    }
+    if (check.available.value_or(false)) entry.reply = NotificationReply::WhatsAppDesktop;
 }
 
 void readContent(ToastEntry& item, AppNotification& entry) {
@@ -164,17 +119,11 @@ void readContent(ToastEntry& item, AppNotification& entry) {
     const auto text = acquire<VectorView<Text>>([&](auto** output) { return binding->GetTextElements(output); });
     UINT32 count{};
     if (!text || FAILED(text->get_Size(&count))) return;
-    const bool zen = isZen(entry);
     for (UINT32 index = 0; index < std::min(count, 8u); ++index) {
         const auto value = acquire<Text>([&](auto** output) { return text->GetAt(index, output); });
         if (!value) continue;
         auto line = notificationText([&](auto* output) { return value->get_Text(output); }, entry.title.empty() ? 200 : 480);
         if (line.empty()) continue;
-        // Gecko places the web origin after the title and message in its Windows toast.
-        if (zen && index >= 2 && isWhatsAppAttribution(line)) {
-            entry.reply = NotificationReply::WhatsAppZen;
-            continue;
-        }
         if (entry.title.empty()) {
             entry.title = std::move(line);
         } else if (entry.body.size() < 480) {
