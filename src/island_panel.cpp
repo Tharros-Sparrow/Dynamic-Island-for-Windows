@@ -199,7 +199,7 @@ void IslandPanel::setNotifications(std::shared_ptr<const NotificationSnapshot> s
         render();
         return;
     }
-    if (notificationsOpen()) {
+    if (notificationsOpen() || hadBanner) {
         hideTooltip();
         render();
     } else if (!view_.settingsOpen() && hadNotifications != (view_.notificationCount() != 0)) {

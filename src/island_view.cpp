@@ -678,9 +678,11 @@ std::wstring IslandView::batteryHint(int index) const {
 bool IslandView::setNotifications(std::shared_ptr<const NotificationSnapshot> snapshot) {
     if (notifications_ == snapshot) return false;
     notifications_ = std::move(snapshot);
-    if (banner_ && (!notifications_ ||
-        std::ranges::find(notifications_->items, banner_->key(), &AppNotification::key) == notifications_->items.end())) {
-        clearBanner();
+    if (banner_) {
+        const auto items = notificationItems();
+        const auto current = std::ranges::find(items, banner_->key(), &AppNotification::key);
+        if (current != items.end()) banner_ = *current;
+        else clearBanner();
     }
     return true;
 }

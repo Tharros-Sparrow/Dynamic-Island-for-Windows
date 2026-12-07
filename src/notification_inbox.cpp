@@ -1,6 +1,7 @@
 #include "notification_inbox.h"
 
 #include "notification_abi.h"
+#include "windows_toast.h"
 
 #include <asyncinfo.h>
 #include <roapi.h>
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cwctype>
+#include <map>
 #include <mutex>
 #include <string_view>
 #include <thread>
@@ -79,9 +81,55 @@ bool isZen(const AppNotification& entry) {
 }
 
 bool isWhatsAppAttribution(std::wstring_view line) {
-    const auto separator = line.find_last_of(L' ');
+    constexpr std::wstring_view whitespace = L" \t\r\n\u00a0";
+    const auto end = line.find_last_not_of(whitespace);
+    if (end == std::wstring_view::npos) return false;
+    line = line.substr(0, end + 1);
+    const auto separator = line.find_last_of(whitespace);
     const auto host = separator == std::wstring_view::npos ? line : line.substr(separator + 1);
     return host == L"web.whatsapp.com" || host == L"https://web.whatsapp.com";
+}
+
+std::optional<bool> isWhatsAppToast(const AppNotification& entry) {
+    // The Windows listener can omit attribution from GetTextElements. Gecko also
+    // records the page's origin in the original toast's launch arguments.
+    const auto toast = readWindowsToast(entry, {
+        L"/toast/@launch", L"/toast/visual/binding/text[@placement='attribution']", L"/toast/visual/binding/text[3]"
+    });
+    if (!toast) return std::nullopt;
+    constexpr std::wstring_view originField = L",\"origin\":\"";
+    const std::wstring_view launch = toast->fields[0];
+    const auto field = launch.find(originField);
+    if (field != std::wstring_view::npos) {
+        auto origin = launch.substr(field + originField.size());
+        origin = origin.substr(0, origin.find_first_of(L"\"^"));
+        return origin == L"https://web.whatsapp.com";
+    }
+    const auto& attribution = toast->fields[1];
+    return isWhatsAppAttribution(attribution.empty() ? toast->fields[2] : attribution);
+}
+
+struct ZenToastOrigin {
+    std::optional<bool> whatsApp;
+    std::chrono::steady_clock::time_point retryAfter{};
+};
+
+using ZenToastOrigins = std::map<NotificationKey, ZenToastOrigin>;
+
+void identifyZenToast(AppNotification& entry, ZenToastOrigins& origins) {
+    auto& origin = origins[entry.key()];
+    const auto now = std::chrono::steady_clock::now();
+    if (!origin.whatsApp.has_value() && now >= origin.retryAfter) {
+        origin.whatsApp = isWhatsAppToast(entry);
+        origin.retryAfter = now + 5s;
+    }
+    const bool projectedAttribution = entry.reply == NotificationReply::WhatsAppZen;
+    if (origin.whatsApp.value_or(projectedAttribution)) {
+        entry.source = L"WhatsApp Web";
+        entry.reply = NotificationReply::WhatsAppZen;
+    } else {
+        entry.reply = NotificationReply::None;
+    }
 }
 
 void readContent(ToastEntry& item, AppNotification& entry) {
@@ -120,7 +168,6 @@ void readContent(ToastEntry& item, AppNotification& entry) {
         // Gecko places the web origin after the title and message in its Windows toast.
         if (zen && index >= 2 && isWhatsAppAttribution(line)) {
             entry.reply = NotificationReply::WhatsAppZen;
-            entry.source = L"WhatsApp Web";
             continue;
         }
         if (entry.title.empty()) {
@@ -162,7 +209,8 @@ ComPtr<SystemNotifications> currentNotifications(Listener& listener, std::stop_t
     return {};
 }
 
-std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::vector<NotificationKey>& keys, std::stop_token stop) {
+std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::vector<NotificationKey>& keys,
+                                       ZenToastOrigins& origins, std::stop_token stop) {
     struct Candidate {
         ComPtr<ToastEntry> item;
         std::int64_t created;
@@ -181,6 +229,7 @@ std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::
         }
     }
     std::ranges::sort(keys);
+    std::erase_if(origins, [&](const auto& origin) { return !std::ranges::binary_search(keys, origin.first); });
     const auto end = candidates.begin() + std::min<std::size_t>(candidates.size(), 24);
     std::partial_sort(candidates.begin(), end, candidates.end(), [](const Candidate& a, const Candidate& b) {
         return a.created != b.created ? a.created > b.created : a.id > b.id;
@@ -192,6 +241,7 @@ std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::
         entry.id = item->id;
         entry.created = item->created;
         readContent(*item->item, entry);
+        if (isZen(entry)) identifyZenToast(entry, origins);
         entries.push_back(std::move(entry));
     }
     return entries;
@@ -209,7 +259,7 @@ void removeNotifications(Listener& listener, std::span<const NotificationKey> ke
     }
 }
 
-NotificationSnapshot readSnapshot(Listener& listener, std::stop_token stop) {
+NotificationSnapshot readSnapshot(Listener& listener, ZenToastOrigins& origins, std::stop_token stop) {
     Access access{};
     if (FAILED(listener.GetAccessStatus(&access))) return {NotificationStatus::Unavailable, {}};
     if (access == Access::Denied) return {NotificationStatus::Denied, {}};
@@ -222,7 +272,7 @@ NotificationSnapshot readSnapshot(Listener& listener, std::stop_token stop) {
         return {NotificationStatus::PermissionRequired, {}};
     }
     NotificationSnapshot result{NotificationStatus::Ready, {}, {}};
-    result.items = readInbox(*notifications, result.keys, stop);
+    result.items = readInbox(*notifications, result.keys, origins, stop);
     return result;
 }
 
@@ -266,6 +316,7 @@ struct NotificationInbox::State {
         }
         {
             ComPtr<Listener> listener;
+            ZenToastOrigins origins;
             while (!stop.stop_requested()) {
                 if (!listener) listener = systemListener();
                 std::vector<NotificationKey> actions;
@@ -275,8 +326,9 @@ struct NotificationInbox::State {
                     refresh = false;
                 }
                 if (!actions.empty()) removeNotifications(*listener, actions, stop);
-                auto result = listener ? readSnapshot(*listener, stop) : NotificationSnapshot{NotificationStatus::Unavailable, {}};
+                auto result = listener ? readSnapshot(*listener, origins, stop) : NotificationSnapshot{NotificationStatus::Unavailable, {}};
                 const bool ready = result.status == NotificationStatus::Ready;
+                if (!ready) origins.clear();
                 if (result.status == NotificationStatus::Unavailable) listener.reset();
                 if (!stop.stop_requested()) publish(std::move(result));
                 std::unique_lock lock(mutex);
