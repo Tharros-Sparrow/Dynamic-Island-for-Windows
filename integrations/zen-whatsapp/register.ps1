@@ -32,4 +32,4 @@ $manifest = @{
 
 New-Item -Path $registryPath -Force | Out-Null
 Set-Item -LiteralPath $registryPath -Value $manifestPath
-Write-Output 'Load manifest.json from this folder as a temporary extension in Zen at about:debugging#/runtime/this-firefox.'
+Write-Output 'Native host registered. Install the Mozilla-signed XPI in Zen from about:addons.'
