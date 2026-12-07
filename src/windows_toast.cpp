@@ -4,11 +4,21 @@
 #include <msxml6.h>
 #include <shlobj.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <memory>
 
 namespace {
+
+struct ToastUserInput { LPCWSTR key; LPCWSTR value; };
+
+// MinGW does not ship notificationactivationcallback.h.
+struct ToastActivationCallback : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Activate(LPCWSTR appId, LPCWSTR arguments, const ToastUserInput* input, ULONG count) = 0;
+};
+
+constexpr GUID toastCallbackId{0x53e31837, 0x6600, 0x4a81, {0x93, 0x95, 0x75, 0xcf, 0xfe, 0x74, 0x6f, 0x94}};
 
 struct ToastRecord {
     std::wstring xml;
@@ -153,4 +163,18 @@ std::optional<WindowsToast> readWindowsToast(const AppNotification& item, std::i
     result.fields.reserve(selectors.size());
     for (const auto* selector : selectors) result.fields.push_back(nodeText(*document, selector));
     return result;
+}
+
+bool activateWindowsToastReply(const GUID& activatorId, const AppNotification& item, const std::wstring& arguments,
+                               const wchar_t* inputId, std::wstring_view text) {
+    ToastActivationCallback* rawActivator{};
+    const auto connected = CoCreateInstance(activatorId, nullptr, CLSCTX_LOCAL_SERVER | CLSCTX_DISABLE_AAA,
+                                            toastCallbackId, reinterpret_cast<void**>(&rawActivator));
+    const std::unique_ptr<ToastActivationCallback, Release<ToastActivationCallback>> activator(rawActivator);
+    if (FAILED(connected) || !activator) return false;
+
+    std::wstring message(text);
+    std::erase(message, L'\r');
+    const ToastUserInput input{inputId, message.c_str()};
+    return SUCCEEDED(activator->Activate(item.appId.c_str(), arguments.c_str(), &input, 1));
 }

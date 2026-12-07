@@ -1,6 +1,7 @@
 #include "notification_inbox.h"
 
 #include "notification_abi.h"
+#include "whatsapp_reply.h"
 #include "windows_toast.h"
 
 #include <asyncinfo.h>
@@ -109,26 +110,30 @@ std::optional<bool> isWhatsAppToast(const AppNotification& entry) {
     return isWhatsAppAttribution(attribution.empty() ? toast->fields[2] : attribution);
 }
 
-struct ZenToastOrigin {
-    std::optional<bool> whatsApp;
+struct ToastReplyCheck {
+    std::optional<bool> available;
     std::chrono::steady_clock::time_point retryAfter{};
 };
 
-using ZenToastOrigins = std::map<NotificationKey, ZenToastOrigin>;
+using ToastReplyChecks = std::map<NotificationKey, ToastReplyCheck>;
 
-void identifyZenToast(AppNotification& entry, ZenToastOrigins& origins) {
-    auto& origin = origins[entry.key()];
+void identifyWhatsAppReply(AppNotification& entry, ToastReplyChecks& checks) {
+    const bool desktop = whatsapp_reply::isDesktop(entry);
+    if (!desktop && !isZen(entry)) return;
+    auto& check = checks[entry.key()];
     const auto now = std::chrono::steady_clock::now();
-    if (!origin.whatsApp.has_value() && now >= origin.retryAfter) {
-        origin.whatsApp = isWhatsAppToast(entry);
-        origin.retryAfter = now + 5s;
+    if (!check.available.has_value() && now >= check.retryAfter) {
+        check.available = desktop ? whatsapp_reply::hasDesktopReply(entry) : isWhatsAppToast(entry);
+        check.retryAfter = now + 5s;
     }
     const bool projectedAttribution = entry.reply == NotificationReply::WhatsAppZen;
-    if (origin.whatsApp.value_or(projectedAttribution)) {
+    if (!check.available.value_or(projectedAttribution)) {
+        entry.reply = NotificationReply::None;
+    } else if (desktop) {
+        entry.reply = NotificationReply::WhatsAppDesktop;
+    } else {
         entry.source = L"WhatsApp Web";
         entry.reply = NotificationReply::WhatsAppZen;
-    } else {
-        entry.reply = NotificationReply::None;
     }
 }
 
@@ -210,7 +215,7 @@ ComPtr<SystemNotifications> currentNotifications(Listener& listener, std::stop_t
 }
 
 std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::vector<NotificationKey>& keys,
-                                       ZenToastOrigins& origins, std::stop_token stop) {
+                                       ToastReplyChecks& checks, std::stop_token stop) {
     struct Candidate {
         ComPtr<ToastEntry> item;
         std::int64_t created;
@@ -229,7 +234,7 @@ std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::
         }
     }
     std::ranges::sort(keys);
-    std::erase_if(origins, [&](const auto& origin) { return !std::ranges::binary_search(keys, origin.first); });
+    std::erase_if(checks, [&](const auto& check) { return !std::ranges::binary_search(keys, check.first); });
     const auto end = candidates.begin() + std::min<std::size_t>(candidates.size(), 24);
     std::partial_sort(candidates.begin(), end, candidates.end(), [](const Candidate& a, const Candidate& b) {
         return a.created != b.created ? a.created > b.created : a.id > b.id;
@@ -241,7 +246,7 @@ std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::
         entry.id = item->id;
         entry.created = item->created;
         readContent(*item->item, entry);
-        if (isZen(entry)) identifyZenToast(entry, origins);
+        identifyWhatsAppReply(entry, checks);
         entries.push_back(std::move(entry));
     }
     return entries;
@@ -259,7 +264,7 @@ void removeNotifications(Listener& listener, std::span<const NotificationKey> ke
     }
 }
 
-NotificationSnapshot readSnapshot(Listener& listener, ZenToastOrigins& origins, std::stop_token stop) {
+NotificationSnapshot readSnapshot(Listener& listener, ToastReplyChecks& checks, std::stop_token stop) {
     Access access{};
     if (FAILED(listener.GetAccessStatus(&access))) return {NotificationStatus::Unavailable, {}};
     if (access == Access::Denied) return {NotificationStatus::Denied, {}};
@@ -272,7 +277,7 @@ NotificationSnapshot readSnapshot(Listener& listener, ZenToastOrigins& origins, 
         return {NotificationStatus::PermissionRequired, {}};
     }
     NotificationSnapshot result{NotificationStatus::Ready, {}, {}};
-    result.items = readInbox(*notifications, result.keys, origins, stop);
+    result.items = readInbox(*notifications, result.keys, checks, stop);
     return result;
 }
 
@@ -316,7 +321,7 @@ struct NotificationInbox::State {
         }
         {
             ComPtr<Listener> listener;
-            ZenToastOrigins origins;
+            ToastReplyChecks checks;
             while (!stop.stop_requested()) {
                 if (!listener) listener = systemListener();
                 std::vector<NotificationKey> actions;
@@ -326,9 +331,9 @@ struct NotificationInbox::State {
                     refresh = false;
                 }
                 if (!actions.empty()) removeNotifications(*listener, actions, stop);
-                auto result = listener ? readSnapshot(*listener, origins, stop) : NotificationSnapshot{NotificationStatus::Unavailable, {}};
+                auto result = listener ? readSnapshot(*listener, checks, stop) : NotificationSnapshot{NotificationStatus::Unavailable, {}};
                 const bool ready = result.status == NotificationStatus::Ready;
-                if (!ready) origins.clear();
+                if (!ready) checks.clear();
                 if (result.status == NotificationStatus::Unavailable) listener.reset();
                 if (!stop.stop_requested()) publish(std::move(result));
                 std::unique_lock lock(mutex);

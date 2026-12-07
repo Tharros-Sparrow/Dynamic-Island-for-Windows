@@ -9,7 +9,7 @@
 
 enum class NotificationStatus { Off, Requesting, Loading, PermissionRequired, Denied, Unavailable, Ready };
 enum class NotificationKind { Windows, BatteryLow, BatteryCritical };
-enum class NotificationReply { None, WhatsAppZen, Telegram };
+enum class NotificationReply { None, WhatsAppZen, Telegram, WhatsAppDesktop };
 
 struct NotificationKey {
     std::uint32_t id{};

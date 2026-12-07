@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -28,5 +29,8 @@ inline std::wstring pipeName() {
 }
 
 bool transfer(const AppNotification& item, const NotificationInbox& inbox, std::wstring_view text, Language language);
+bool isDesktop(const AppNotification& item);
+std::optional<bool> hasDesktopReply(const AppNotification& item);
+bool sendDesktop(const AppNotification& item, const NotificationInbox& inbox, std::wstring_view text);
 
 } // namespace whatsapp_reply

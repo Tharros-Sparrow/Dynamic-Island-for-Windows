@@ -676,10 +676,17 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             if (item) showTooltip(item->reply == NotificationReply::Telegram ? view_.labels().replyToTelegram : view_.labels().replyInZen, point);
         } else if (hit.kind == IslandHit::SendReply) {
             if (const auto* item = view_.replyNotification()) {
-                const bool telegram = item->reply == NotificationReply::Telegram;
                 const auto& labels = view_.labels();
-                showTooltip(view_.replyError() ? (telegram ? labels.replyTelegramUnavailable : labels.replyZenUnavailable) :
-                            (telegram ? labels.replySend : labels.replyOpenZen), point);
+                const wchar_t* hint = item->reply == NotificationReply::WhatsAppZen ? labels.replyOpenZen : labels.replySend;
+                if (view_.replyError()) {
+                    switch (item->reply) {
+                    case NotificationReply::Telegram: hint = labels.replyTelegramUnavailable; break;
+                    case NotificationReply::WhatsAppDesktop: hint = labels.replyWhatsAppDesktopUnavailable; break;
+                    case NotificationReply::WhatsAppZen: hint = labels.replyZenUnavailable; break;
+                    case NotificationReply::None: break;
+                    }
+                }
+                showTooltip(hint, point);
             }
         } else if (hit.kind == IslandHit::CancelReply) {
             showTooltip(view_.labels().replyCancel, point);

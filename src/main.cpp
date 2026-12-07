@@ -612,8 +612,20 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         if (!item || item->reply == NotificationReply::None) break;
         const auto selected = *item;
         const auto draft = panel.replyText();
-        const bool sent = selected.reply == NotificationReply::Telegram ? telegram_reply::send(selected, notifications_, draft) :
-                          whatsapp_reply::transfer(selected, notifications_, draft, settings_.language);
+        bool sent{};
+        switch (selected.reply) {
+        case NotificationReply::Telegram:
+            sent = telegram_reply::send(selected, notifications_, draft);
+            break;
+        case NotificationReply::WhatsAppDesktop:
+            sent = whatsapp_reply::sendDesktop(selected, notifications_, draft);
+            break;
+        case NotificationReply::WhatsAppZen:
+            sent = whatsapp_reply::transfer(selected, notifications_, draft, settings_.language);
+            break;
+        case NotificationReply::None:
+            break;
+        }
         const auto current = std::ranges::find_if(screens_, [source](const auto& entry) {
             return entry.second.panel->handle() == source;
         });

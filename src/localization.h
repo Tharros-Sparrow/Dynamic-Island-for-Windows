@@ -98,6 +98,7 @@ struct InterfaceText {
     const wchar_t* replyTelegramUnavailable;
     const wchar_t* replyPlaceholder;
     const wchar_t* replyFailed;
+    const wchar_t* replyWhatsAppDesktopUnavailable;
 };
 
 inline const InterfaceText& interfaceText(Language language) {
@@ -137,7 +138,8 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Откройте Zen и подключите расширение Dynamic Island · WhatsApp. Черновик можно передать повторно.",
         L"Ответить в Telegram", L"Ответить", L"Отправить",
         L"Быстрый ответ недоступен. Проверьте, что Telegram работает и в исходном уведомлении Windows есть поле ответа.",
-        L"Сообщение…", L"Не удалось отправить. Черновик сохранён."
+        L"Сообщение…", L"Не удалось отправить. Черновик сохранён.",
+        L"Быстрый ответ недоступен. Проверьте WhatsApp Desktop и попробуйте ответить на свежее уведомление."
     };
     static constexpr InterfaceText english{
         L"Sound", L"Settings", L"Open island", L"Exit",
@@ -174,7 +176,8 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Open Zen and connect the Dynamic Island · WhatsApp extension. You can try transferring your draft again.",
         L"Reply in Telegram", L"Reply", L"Send",
         L"Quick reply is unavailable. Check that Telegram is running and the original Windows notification has a reply field.",
-        L"Message…", L"Couldn’t send. Draft kept."
+        L"Message…", L"Couldn’t send. Draft kept.",
+        L"Quick reply is unavailable. Check WhatsApp Desktop and try replying to a new notification."
     };
     return language == Language::English ? english : russian;
 }
