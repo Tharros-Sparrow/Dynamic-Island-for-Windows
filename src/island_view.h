@@ -9,8 +9,10 @@
 #include "wireless_batteries.h"
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 
 namespace Gdiplus { class Bitmap; }
 
@@ -44,6 +46,7 @@ struct IslandHit {
 
 class IslandView {
 public:
+    IslandView();
     ~IslandView();
 
     bool setEntries(std::vector<WindowEntry> minimized);
@@ -129,12 +132,18 @@ private:
         float x{}, y{}, width{}, height{};
     };
 
+    struct DestroyCachedIcon {
+        void operator()(HICON icon) const noexcept { DestroyIcon(icon); }
+    };
+
     struct CachedIcon {
         WindowId id;
-        HICON icon{};
+        std::unique_ptr<std::remove_pointer_t<HICON>, DestroyCachedIcon> icon;
         UINT dpi{};
         int pixels{};
     };
+
+    struct FramePlacement;
 
     HICON icon(const WindowId& id, UINT dpi, int pixels);
     int rowCount() const;
@@ -142,6 +151,7 @@ private:
     float settingsBodyHeight() const;
     bool animateFrame(float targetWidth, float targetHeight, float targetScale, float workWidth, float workHeight, bool animate);
     bool animateContour(POINT origin, SIZE size, bool animate);
+    FramePlacement placeFrame(const RECT& area, SIZE size);
 
     static constexpr float compactWidth = 152;
     static constexpr float compactHeight = 34;
@@ -157,7 +167,7 @@ private:
     bool replyError_{};
     std::size_t mutedCount_{};
     std::shared_ptr<const std::vector<std::uint8_t>> coverBytes_;
-    std::shared_ptr<Gdiplus::Bitmap> coverBitmap_;
+    std::unique_ptr<Gdiplus::Bitmap> coverBitmap_;
     std::optional<int> mediaSeekPreview_;
     std::vector<InteractiveArea> interactive_;
     std::unordered_map<HWND, CachedIcon> icons_;

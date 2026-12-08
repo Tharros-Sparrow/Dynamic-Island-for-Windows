@@ -1,4 +1,5 @@
 #include "media_favorites.h"
+#include "windows_resources.h"
 
 #include <windows.h>
 #include <oleacc.h>
@@ -12,13 +13,6 @@
 #include <utility>
 
 namespace {
-
-struct Release {
-    void operator()(IUnknown* value) const { value->Release(); }
-};
-
-template<class T>
-using ComPtr = std::unique_ptr<T, Release>;
 
 std::wstring lower(std::wstring_view value) {
     if (value.empty()) return {};

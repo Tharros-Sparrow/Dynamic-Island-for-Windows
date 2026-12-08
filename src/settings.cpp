@@ -116,33 +116,40 @@ IslandSettings IslandSettings::load() {
     return result;
 }
 
-void IslandSettings::save() const {
+bool IslandSettings::save() const {
     const auto path = settingsPath();
-    if (path.empty()) {
-        return;
-    }
+    if (path.empty()) return false;
+
     std::error_code error;
     std::filesystem::create_directories(path.parent_path(), error);
-    if (!error) {
-        WritePrivateProfileStringW(section, L"ColorVersion", L"1", path.c_str());
-        WritePrivateProfileStringW(section, L"Color", std::to_wstring(color).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"Opacity", std::to_wstring(opacity).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"ScalePercent", std::to_wstring(scalePercent).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"TextColor", std::to_wstring(static_cast<int>(textColor)).c_str(), path.c_str());
-        const auto* preset = theme();
-        WritePrivateProfileStringW(section, L"Theme", preset ? preset->id.data() : L"", path.c_str());
-        WritePrivateProfileStringW(section, L"ThemeBackground", std::to_wstring(static_cast<int>(themeBackground)).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"ThemeForeground", std::to_wstring(static_cast<int>(themeForeground)).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"Font", std::to_wstring(fontIndex).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"Edge", std::to_wstring(static_cast<int>(edge)).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"EdgePosition", std::to_wstring(edgePosition).c_str(), path.c_str());
-        WritePrivateProfileStringW(section, L"IconsOnly", windowMode == IslandWindowMode::Icons ? L"1" : L"0", path.c_str());
-        WritePrivateProfileStringW(section, L"AutoMinimize", autoMinimize ? L"1" : L"0", path.c_str());
-        WritePrivateProfileStringW(section, L"ShowMixer", showMixer ? L"1" : L"0", path.c_str());
-        WritePrivateProfileStringW(section, L"ShowCompact", showCompact ? L"1" : L"0", path.c_str());
-        WritePrivateProfileStringW(section, L"ShowNotifications", showNotifications ? L"1" : L"0", path.c_str());
-        WritePrivateProfileStringW(section, L"HideWindowsBanners", hideWindowsBanners ? L"1" : L"0", path.c_str());
-        WritePrivateProfileStringW(section, L"QuietNotifications", quietNotifications ? L"1" : L"0", path.c_str());
-        WritePrivateProfileStringW(section, L"Language", language == Language::English ? L"1" : L"0", path.c_str());
-    }
+    if (error) return false;
+
+    bool saved = true;
+    const auto write = [&](const wchar_t* key, const wchar_t* value) {
+        if (!WritePrivateProfileStringW(section, key, value, path.c_str())) saved = false;
+    };
+    const auto writeNumber = [&](const wchar_t* key, auto value) {
+        write(key, std::to_wstring(value).c_str());
+    };
+    write(L"ColorVersion", L"1");
+    writeNumber(L"Color", color);
+    writeNumber(L"Opacity", opacity);
+    writeNumber(L"ScalePercent", scalePercent);
+    writeNumber(L"TextColor", static_cast<int>(textColor));
+    const auto* preset = theme();
+    write(L"Theme", preset ? preset->id.data() : L"");
+    writeNumber(L"ThemeBackground", static_cast<int>(themeBackground));
+    writeNumber(L"ThemeForeground", static_cast<int>(themeForeground));
+    writeNumber(L"Font", fontIndex);
+    writeNumber(L"Edge", static_cast<int>(edge));
+    writeNumber(L"EdgePosition", edgePosition);
+    writeNumber(L"IconsOnly", windowMode == IslandWindowMode::Icons);
+    writeNumber(L"AutoMinimize", autoMinimize);
+    writeNumber(L"ShowMixer", showMixer);
+    writeNumber(L"ShowCompact", showCompact);
+    writeNumber(L"ShowNotifications", showNotifications);
+    writeNumber(L"HideWindowsBanners", hideWindowsBanners);
+    writeNumber(L"QuietNotifications", quietNotifications);
+    writeNumber(L"Language", language == Language::English);
+    return saved;
 }

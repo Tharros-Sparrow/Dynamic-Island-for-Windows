@@ -1,4 +1,5 @@
 #include "wireless_batteries.h"
+#include "windows_resources.h"
 
 #include "bloody_osd.h"
 #include "bloody_receiver.h"
@@ -37,21 +38,9 @@ constexpr DEVPROPKEY descriptionKey{deviceNameFormat, 2};
 constexpr DEVPROPKEY bluetoothBatteryKey{{0x104ea319, 0x6ee2, 0x4701, {0xbd, 0x47, 0x8d, 0xdb, 0xf4, 0x25, 0xbb, 0xe5}}, 2};
 constexpr int unknownPercent = -1;
 
-struct Release {
-    void operator()(IUnknown* value) const { value->Release(); }
-};
+} // namespace
 
-template<class T>
-using ComPtr = std::unique_ptr<T, Release>;
-
-template<class T>
-ComPtr<T> acquire(auto get) {
-    T* value{};
-    const auto result = get(&value);
-    ComPtr<T> pointer(value);
-    if (FAILED(result)) pointer.reset();
-    return pointer;
-}
+namespace bluetooth_abi {
 
 enum class ConnectionStatus : INT32 { Disconnected, Connected };
 
@@ -64,33 +53,41 @@ struct BleDevice : IInspectable {
 };
 
 struct BleStatics : IInspectable {
-    virtual HRESULT STDMETHODCALLTYPE FromIdAsync(HSTRING, AsyncOperation<BleDevice*>**) = 0;
-    virtual HRESULT STDMETHODCALLTYPE FromBluetoothAddressAsync(UINT64, AsyncOperation<BleDevice*>**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FromIdAsync(HSTRING, winrt_abi::AsyncOperation<BleDevice*>**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE FromBluetoothAddressAsync(UINT64, winrt_abi::AsyncOperation<BleDevice*>**) = 0;
 };
+
+} // namespace bluetooth_abi
+
+namespace {
+
+using bluetooth_abi::BleDevice;
+using bluetooth_abi::BleStatics;
+using bluetooth_abi::ConnectionStatus;
 
 ComPtr<BleStatics> bluetoothLe() {
     constexpr wchar_t name[] = L"Windows.Devices.Bluetooth.BluetoothLEDevice";
     HSTRING_HEADER header{};
     HSTRING runtimeClass{};
     if (FAILED(WindowsCreateStringReference(name, static_cast<UINT32>(std::size(name) - 1), &header, &runtimeClass))) return {};
-    return acquire<BleStatics>([&](auto** output) {
+    return acquireCom<BleStatics>([&](auto** output) {
         return RoGetActivationFactory(runtimeClass, bleStaticsId, reinterpret_cast<void**>(output));
     });
 }
 
 ComPtr<BleDevice> connectedLeDevice(BleStatics& factory, UINT64 address, std::stop_token stop) {
-    const auto request = acquire<AsyncOperation<BleDevice*>>([&](auto** output) {
+    const auto request = acquireCom<AsyncOperation<BleDevice*>>([&](auto** output) {
         return factory.FromBluetoothAddressAsync(address, output);
     });
     if (!request) return {};
-    const auto info = acquire<IAsyncInfo>([&](auto** output) { return request->QueryInterface(IID_PPV_ARGS(output)); });
+    const auto info = acquireCom<IAsyncInfo>([&](auto** output) { return request->QueryInterface(IID_PPV_ARGS(output)); });
     if (!info) return {};
     const auto until = std::chrono::steady_clock::now() + 1200ms;
     while (!stop.stop_requested() && std::chrono::steady_clock::now() < until) {
         AsyncStatus status{};
         if (FAILED(info->get_Status(&status))) return {};
         if (status == AsyncStatus::Completed) {
-            auto device = acquire<BleDevice>([&](auto** output) { return request->GetResults(output); });
+            auto device = acquireCom<BleDevice>([&](auto** output) { return request->GetResults(output); });
             ConnectionStatus connected{};
             if (device && SUCCEEDED(device->get_ConnectionStatus(&connected)) && connected == ConnectionStatus::Connected) {
                 return device;
@@ -106,14 +103,12 @@ ComPtr<BleDevice> connectedLeDevice(BleStatics& factory, UINT64 address, std::st
 
 std::wstring bluetoothName(BleDevice& device) {
     HSTRING value{};
-    std::wstring name;
-    if (SUCCEEDED(device.get_Name(&value))) {
-        UINT32 length{};
-        const auto* data = WindowsGetStringRawBuffer(value, &length);
-        if (data) name.assign(data, length);
-    }
-    WindowsDeleteString(value);
-    return name;
+    const auto result = device.get_Name(&value);
+    const HString handle(value);
+    if (FAILED(result) || !handle) return {};
+    UINT32 length{};
+    const auto* data = WindowsGetStringRawBuffer(handle.get(), &length);
+    return data ? std::wstring(data, length) : std::wstring{};
 }
 
 std::wstring addressText(UINT64 address) {
@@ -360,18 +355,14 @@ std::vector<WirelessBattery> readBatteries(std::stop_token stop) {
 
 struct WirelessBatteries::State {
     mutable std::mutex mutex;
-    std::condition_variable wake;
+    std::condition_variable_any wake;
     bool refresh{};
     std::shared_ptr<const std::vector<WirelessBattery>> devices = std::make_shared<std::vector<WirelessBattery>>();
     std::jthread worker{[this](std::stop_token stop) { scan(stop); }};
 
-    ~State() {
-        worker.request_stop();
-        wake.notify_all();
-    }
-
     void scan(std::stop_token stop) {
-        if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return;
+        const WinrtApartment apartment;
+        if (!apartment) return;
         BloodyOsd bloody;
         BloodyReceiver receiver;
         std::optional<int> lastMouse;
@@ -400,10 +391,9 @@ struct WirelessBatteries::State {
                 if (next != *devices) devices = std::make_shared<std::vector<WirelessBattery>>(std::move(next));
                 lastMouse = mouse;
             }
-            wake.wait_for(lock, 350ms, [&] { return refresh || stop.stop_requested(); });
+            wake.wait_for(lock, stop, 350ms, [&] { return refresh; });
             force = std::exchange(refresh, false);
         }
-        RoUninitialize();
     }
 };
 

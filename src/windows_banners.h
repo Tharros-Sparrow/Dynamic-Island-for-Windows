@@ -11,4 +11,5 @@ public:
 private:
     ULONGLONG nextScan_{};
     bool suppressing_{};
+    bool restorePending_{};
 };

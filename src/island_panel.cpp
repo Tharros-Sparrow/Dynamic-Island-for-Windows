@@ -553,6 +553,199 @@ LRESULT CALLBACK IslandPanel::windowProcedure(HWND window, UINT message, WPARAM 
     return panel ? panel->handleMessage(window, message, wParam, lParam) : DefWindowProcW(window, message, wParam, lParam);
 }
 
+void IslandPanel::movePointer(HWND window, POINT point, WPARAM buttons) {
+    if (layoutDrag_) {
+        moveLayoutDrag(point);
+        return;
+    }
+    if (drag_.kind != IslandHit::None) {
+        moveSlider(point);
+        return;
+    }
+    const auto hit = view_.hitTest(point);
+    if (buttons & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) cancelTabHover();
+    else scheduleTabHover(hit);
+    const bool changed = view_.setHover(hit);
+    if (!mouseTracking_ || changed) {
+        const bool showTip = hit.kind == IslandHit::Gear || hit.kind == IslandHit::PanelPin || hit.kind == IslandHit::Pin ||
+                             hit.kind == IslandHit::MediaPrevious || hit.kind == IslandHit::MediaPlayPause ||
+                             hit.kind == IslandHit::MediaNext || hit.kind == IslandHit::MediaFavorite || hit.kind == IslandHit::NotificationTab ||
+                             hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::NotificationBanner ||
+                             hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotificationBanner ||
+                             hit.kind == IslandHit::ReplyNotification || hit.kind == IslandHit::ReplyNotificationBanner ||
+                             hit.kind == IslandHit::SendReply || hit.kind == IslandHit::CancelReply ||
+                             hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow ||
+                             (isSideEdge(view_.edge()) && hit.kind == IslandHit::Tab) ||
+                             (view_.iconsOnly() && hit.kind == IslandHit::Window);
+        const DWORD flags = TME_LEAVE | (showTip ? TME_HOVER : 0);
+        TRACKMOUSEEVENT track{sizeof(track), flags, window, 450};
+        mouseTracking_ = TrackMouseEvent(&track) != FALSE;
+    }
+    if (changed) {
+        hideTooltip();
+        render();
+    }
+}
+
+void IslandPanel::showHoverTip(POINT point) {
+    const auto hit = view_.hitTest(point);
+    if (hit.kind == IslandHit::Gear) {
+        showTooltip(view_.labels().settings, point);
+    } else if (hit.kind == IslandHit::Tab && isSideEdge(view_.edge())) {
+        showTooltip(view_.tabLabel(static_cast<IslandTab>(hit.index)), point);
+    } else if (hit.kind == IslandHit::PanelPin) {
+        showTooltip(pinned() ? view_.labels().unpinPanel : view_.labels().pinPanel, point);
+    } else if (hit.kind == IslandHit::Pin) {
+        if (const auto* entry = view_.entry(hit.index)) {
+            showTooltip(entry->pinned ? view_.labels().unpinWindow : view_.labels().pinWindow, point);
+        }
+    } else if (view_.iconsOnly() && hit.kind == IslandHit::Window) {
+        if (const auto* entry = view_.entry(hit.index)) {
+            showTooltip(entry->title, point);
+        }
+    } else if (hit.kind == IslandHit::MediaPrevious) {
+        showTooltip(view_.labels().previousTrack, point);
+    } else if (hit.kind == IslandHit::MediaPlayPause) {
+        const auto* track = openMediaTrack();
+        if (track) showTooltip(track->playing ? view_.labels().pause : view_.labels().play, point);
+    } else if (hit.kind == IslandHit::MediaNext) {
+        showTooltip(view_.labels().nextTrack, point);
+    } else if (hit.kind == IslandHit::MediaFavorite) {
+        showTooltip(view_.mediaFavoriteHint(), point);
+    } else if (hit.kind == IslandHit::NotificationTab) {
+        const auto hint = view_.notificationBellHint();
+        showTooltip(isSideEdge(view_.edge()) ? std::wstring(view_.tabLabel(IslandTab::Notifications)) + L"\r\n" + hint : hint, point);
+    } else if (hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow) {
+        showTooltip(view_.batteryHint(hit.index), point);
+    } else if (hit.kind == IslandHit::NotificationBanner) {
+        showTooltip(view_.labels().openNotificationApp, point);
+    } else if (hit.kind == IslandHit::ReplyNotification || hit.kind == IslandHit::ReplyNotificationBanner) {
+        const auto* item = hit.kind == IslandHit::ReplyNotificationBanner ? view_.banner() : view_.notification(hit.index);
+        if (item) {
+            const auto& labels = view_.labels();
+            showTooltip(item->reply == NotificationReply::Telegram ? labels.replyToTelegram : labels.replyToWhatsAppDesktop, point);
+        }
+    } else if (hit.kind == IslandHit::SendReply) {
+        if (const auto* item = view_.replyNotification()) {
+            const auto& labels = view_.labels();
+            const auto* error = item->reply == NotificationReply::Telegram ? labels.replyTelegramUnavailable :
+                                                                             labels.replyWhatsAppDesktopUnavailable;
+            showTooltip(view_.replyError() ? error : labels.replySend, point);
+        }
+    } else if (hit.kind == IslandHit::CancelReply) {
+        showTooltip(view_.labels().replyCancel, point);
+    } else if (hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::DismissNotificationBanner) {
+        const auto* item = hit.kind == IslandHit::DismissNotification ? view_.notification(hit.index) : view_.banner();
+        showTooltip(item && item->isLocal() ? view_.labels().dismiss : view_.labels().dismissNotification, point);
+    } else if (hit.kind == IslandHit::NotificationRow) {
+        if (const auto* notification = view_.notification(hit.index)) {
+            std::wstring preview = notification->title;
+            if (!notification->body.empty()) {
+                if (!preview.empty()) preview += L"\r\n";
+                preview += notification->body;
+            }
+            showTooltip(preview, point);
+        }
+    }
+}
+
+void IslandPanel::releasePointer(POINT point) {
+    const auto pressed = pressedNotification_;
+    pressedNotification_.reset();
+    const auto pressedAction = std::exchange(pressedNotificationAction_, IslandHit::None);
+    const auto favoriteRevision = std::exchange(pressedFavoriteRevision_, 0);
+    if (layoutDrag_) {
+        moveLayoutDrag(point);
+        endLayoutDrag(true);
+        return;
+    }
+    if (drag_.kind != IslandHit::None) {
+        moveSlider(point);
+        if (drag_.kind == IslandHit::MediaSeek && dragValue_ >= 0) {
+            command(IslandCommand::MediaSeek, dragValue_);
+        }
+        endSliderDrag();
+        return;
+    }
+    const auto hit = view_.hitTest(point);
+    if (hit.kind != IslandHit::NotificationTab) bellClickUntil_ = 0;
+    switch (hit.kind) {
+    case IslandHit::Collapse: command(IslandCommand::Close); break;
+    case IslandHit::Gear: showSettings(!view_.settingsOpen()); break;
+    case IslandHit::PanelPin:
+        hideTooltip();
+        view_.setPinned(!pinned());
+        render();
+        break;
+    case IslandHit::EnableNotifications: command(IslandCommand::EnableNotifications); break;
+    case IslandHit::DisableNotifications: command(IslandCommand::DisableNotifications); break;
+    case IslandHit::NotificationSettings: command(IslandCommand::NotificationSettings); break;
+    case IslandHit::ClearNotifications:
+        if (pressedAction == hit.kind) command(IslandCommand::ClearNotifications);
+        break;
+    case IslandHit::SendReply:
+    case IslandHit::CancelReply:
+        if (const auto* item = view_.replyNotification();
+            item && pressed && item->key() == *pressed && hit.kind == pressedAction && !replySending_) {
+            if (hit.kind == IslandHit::SendReply) submitReply();
+            else {
+                closeReply();
+                render();
+            }
+        }
+        break;
+    case IslandHit::NotificationBanner:
+    case IslandHit::DismissNotificationBanner:
+    case IslandHit::ReplyNotificationBanner:
+        if (const auto* item = view_.banner();
+            item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
+            if (hit.kind == IslandHit::ReplyNotificationBanner) startReply(*item);
+            else command(hit.kind == IslandHit::NotificationBanner ? IslandCommand::OpenNotificationBanner :
+                         IslandCommand::DismissNotificationBanner);
+        }
+        break;
+    case IslandHit::NotificationRow:
+    case IslandHit::DismissNotification:
+    case IslandHit::ReplyNotification:
+        if (const auto* item = view_.notification(hit.index);
+            item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
+            if (hit.kind == IslandHit::DismissNotification) command(IslandCommand::DismissNotification, hit.index);
+            else if (hit.kind == IslandHit::ReplyNotification) startReply(*item);
+            else if (!item->appId.empty()) command(IslandCommand::OpenNotificationApp, hit.index);
+        }
+        break;
+    case IslandHit::Window: command(IslandCommand::Restore, hit.index); break;
+    case IslandHit::Pin: command(IslandCommand::Pin, hit.index); break;
+    case IslandHit::AutoMinimize: command(IslandCommand::AutoMinimize); break;
+    case IslandHit::ShowMixer: command(IslandCommand::ShowMixer); break;
+    case IslandHit::ShowCompact: command(IslandCommand::ShowCompact); break;
+    case IslandHit::HideWindowsBanners: command(IslandCommand::HideWindowsBanners); break;
+    case IslandHit::Quit: command(IslandCommand::Quit); break;
+    case IslandHit::SettingsPage:
+        view_.setSettingsPage(static_cast<IslandSettingsPage>(hit.index));
+        render();
+        break;
+    case IslandHit::SettingsDetail:
+        view_.setSettingsDetail(static_cast<IslandSettingsDetail>(hit.index));
+        render();
+        break;
+    case IslandHit::Theme: command(IslandCommand::Theme, hit.index); break;
+    case IslandHit::Swatch: applyColor(view_.swatches()[hit.index]); break;
+    case IslandHit::AutomaticTextColor: applyColor(CLR_INVALID); break;
+    case IslandHit::Font: command(IslandCommand::Font, hit.index); break;
+    case IslandHit::WindowMode: command(IslandCommand::WindowMode, hit.index); break;
+    case IslandHit::Language: command(IslandCommand::Language, hit.index); break;
+    case IslandHit::MediaPrevious: command(IslandCommand::MediaPrevious); break;
+    case IslandHit::MediaPlayPause: command(IslandCommand::MediaPlayPause); break;
+    case IslandHit::MediaNext: command(IslandCommand::MediaNext); break;
+    case IslandHit::MediaFavorite:
+        if (const auto* track = openMediaTrack(); track && favoriteRevision && track->revision == favoriteRevision &&
+            !favoriteBusy(track->favorite)) command(IslandCommand::MediaFavorite, saveFavorite_);
+        break;
+    default: break;
+    }
+}
+
 LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_ACTIVATE:
@@ -603,104 +796,12 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
             }
         }
         break;
-    case WM_MOUSEMOVE: {
-        const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-        if (layoutDrag_) {
-            moveLayoutDrag(point);
-            return 0;
-        }
-        if (drag_.kind != IslandHit::None) {
-            moveSlider(point);
-            return 0;
-        }
-        const auto hit = view_.hitTest(point);
-        if (wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) cancelTabHover();
-        else scheduleTabHover(hit);
-        const bool changed = view_.setHover(hit);
-        if (!mouseTracking_ || changed) {
-            const bool showTip = hit.kind == IslandHit::Gear || hit.kind == IslandHit::PanelPin || hit.kind == IslandHit::Pin ||
-                                 hit.kind == IslandHit::MediaPrevious || hit.kind == IslandHit::MediaPlayPause ||
-                                 hit.kind == IslandHit::MediaNext || hit.kind == IslandHit::MediaFavorite || hit.kind == IslandHit::NotificationTab ||
-                                 hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::NotificationBanner ||
-                                 hit.kind == IslandHit::NotificationRow || hit.kind == IslandHit::DismissNotificationBanner ||
-                                 hit.kind == IslandHit::ReplyNotification || hit.kind == IslandHit::ReplyNotificationBanner ||
-                                 hit.kind == IslandHit::SendReply || hit.kind == IslandHit::CancelReply ||
-                                 hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow ||
-                                 (isSideEdge(view_.edge()) && hit.kind == IslandHit::Tab) ||
-                                 (view_.iconsOnly() && hit.kind == IslandHit::Window);
-            const DWORD flags = TME_LEAVE | (showTip ? TME_HOVER : 0);
-            TRACKMOUSEEVENT track{sizeof(track), flags, window, 450};
-            mouseTracking_ = TrackMouseEvent(&track) != FALSE;
-        }
-        if (changed) {
-            hideTooltip();
-            render();
-        }
+    case WM_MOUSEMOVE:
+        movePointer(window, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}, wParam);
         return 0;
-    }
-    case WM_MOUSEHOVER: {
-        const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-        const auto hit = view_.hitTest(point);
-        if (hit.kind == IslandHit::Gear) {
-            showTooltip(view_.labels().settings, point);
-        } else if (hit.kind == IslandHit::Tab && isSideEdge(view_.edge())) {
-            showTooltip(view_.tabLabel(static_cast<IslandTab>(hit.index)), point);
-        } else if (hit.kind == IslandHit::PanelPin) {
-            showTooltip(pinned() ? view_.labels().unpinPanel : view_.labels().pinPanel, point);
-        } else if (hit.kind == IslandHit::Pin) {
-            if (const auto* entry = view_.entry(hit.index)) {
-                showTooltip(entry->pinned ? view_.labels().unpinWindow : view_.labels().pinWindow, point);
-            }
-        } else if (view_.iconsOnly() && hit.kind == IslandHit::Window) {
-            if (const auto* entry = view_.entry(hit.index)) {
-                showTooltip(entry->title, point);
-            }
-        } else if (hit.kind == IslandHit::MediaPrevious) {
-            showTooltip(view_.labels().previousTrack, point);
-        } else if (hit.kind == IslandHit::MediaPlayPause) {
-            const auto* track = openMediaTrack();
-            if (track) showTooltip(track->playing ? view_.labels().pause : view_.labels().play, point);
-        } else if (hit.kind == IslandHit::MediaNext) {
-            showTooltip(view_.labels().nextTrack, point);
-        } else if (hit.kind == IslandHit::MediaFavorite) {
-            showTooltip(view_.mediaFavoriteHint(), point);
-        } else if (hit.kind == IslandHit::NotificationTab) {
-            const auto hint = view_.notificationBellHint();
-            showTooltip(isSideEdge(view_.edge()) ? std::wstring(view_.tabLabel(IslandTab::Notifications)) + L"\r\n" + hint : hint, point);
-        } else if (hit.kind == IslandHit::Battery || hit.kind == IslandHit::BatteryOverflow) {
-            showTooltip(view_.batteryHint(hit.index), point);
-        } else if (hit.kind == IslandHit::NotificationBanner) {
-            showTooltip(view_.labels().openNotificationApp, point);
-        } else if (hit.kind == IslandHit::ReplyNotification || hit.kind == IslandHit::ReplyNotificationBanner) {
-            const auto* item = hit.kind == IslandHit::ReplyNotificationBanner ? view_.banner() : view_.notification(hit.index);
-            if (item) {
-                const auto& labels = view_.labels();
-                showTooltip(item->reply == NotificationReply::Telegram ? labels.replyToTelegram : labels.replyToWhatsAppDesktop, point);
-            }
-        } else if (hit.kind == IslandHit::SendReply) {
-            if (const auto* item = view_.replyNotification()) {
-                const auto& labels = view_.labels();
-                const auto* error = item->reply == NotificationReply::Telegram ? labels.replyTelegramUnavailable :
-                                                                                 labels.replyWhatsAppDesktopUnavailable;
-                showTooltip(view_.replyError() ? error : labels.replySend, point);
-            }
-        } else if (hit.kind == IslandHit::CancelReply) {
-            showTooltip(view_.labels().replyCancel, point);
-        } else if (hit.kind == IslandHit::DismissNotification || hit.kind == IslandHit::DismissNotificationBanner) {
-            const auto* item = hit.kind == IslandHit::DismissNotification ? view_.notification(hit.index) : view_.banner();
-            showTooltip(item && item->isLocal() ? view_.labels().dismiss : view_.labels().dismissNotification, point);
-        } else if (hit.kind == IslandHit::NotificationRow) {
-            if (const auto* notification = view_.notification(hit.index)) {
-                std::wstring preview = notification->title;
-                if (!notification->body.empty()) {
-                    if (!preview.empty()) preview += L"\r\n";
-                    preview += notification->body;
-                }
-                showTooltip(preview, point);
-            }
-        }
+    case WM_MOUSEHOVER:
+        showHoverTip({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         return 0;
-    }
     case WM_MOUSELEAVE:
         mouseTracking_ = false;
         bellClickUntil_ = 0;
@@ -769,104 +870,9 @@ LRESULT IslandPanel::handleMessage(HWND window, UINT message, WPARAM wParam, LPA
         }
         return 0;
     }
-    case WM_LBUTTONUP: {
-        const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-        const auto pressed = pressedNotification_;
-        pressedNotification_.reset();
-        const auto pressedAction = std::exchange(pressedNotificationAction_, IslandHit::None);
-        const auto favoriteRevision = std::exchange(pressedFavoriteRevision_, 0);
-        if (layoutDrag_) {
-            moveLayoutDrag(point);
-            endLayoutDrag(true);
-            return 0;
-        }
-        if (drag_.kind != IslandHit::None) {
-            moveSlider(point);
-            if (drag_.kind == IslandHit::MediaSeek && dragValue_ >= 0) {
-                command(IslandCommand::MediaSeek, dragValue_);
-            }
-            endSliderDrag();
-            return 0;
-        }
-        const auto hit = view_.hitTest(point);
-        if (hit.kind != IslandHit::NotificationTab) bellClickUntil_ = 0;
-        switch (hit.kind) {
-        case IslandHit::Collapse: command(IslandCommand::Close); break;
-        case IslandHit::Gear: showSettings(!view_.settingsOpen()); break;
-        case IslandHit::PanelPin:
-            hideTooltip();
-            view_.setPinned(!pinned());
-            render();
-            break;
-        case IslandHit::EnableNotifications: command(IslandCommand::EnableNotifications); break;
-        case IslandHit::DisableNotifications: command(IslandCommand::DisableNotifications); break;
-        case IslandHit::NotificationSettings: command(IslandCommand::NotificationSettings); break;
-        case IslandHit::ClearNotifications:
-            if (pressedAction == hit.kind) command(IslandCommand::ClearNotifications);
-            break;
-        case IslandHit::SendReply:
-        case IslandHit::CancelReply:
-            if (const auto* item = view_.replyNotification();
-                item && pressed && item->key() == *pressed && hit.kind == pressedAction && !replySending_) {
-                if (hit.kind == IslandHit::SendReply) submitReply();
-                else {
-                    closeReply();
-                    render();
-                }
-            }
-            break;
-        case IslandHit::NotificationBanner:
-        case IslandHit::DismissNotificationBanner:
-        case IslandHit::ReplyNotificationBanner:
-            if (const auto* item = view_.banner();
-                item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
-                if (hit.kind == IslandHit::ReplyNotificationBanner) startReply(*item);
-                else command(hit.kind == IslandHit::NotificationBanner ? IslandCommand::OpenNotificationBanner :
-                             IslandCommand::DismissNotificationBanner);
-            }
-            break;
-        case IslandHit::NotificationRow:
-        case IslandHit::DismissNotification:
-        case IslandHit::ReplyNotification:
-            if (const auto* item = view_.notification(hit.index);
-                item && pressed && item->key() == *pressed && hit.kind == pressedAction) {
-                if (hit.kind == IslandHit::DismissNotification) command(IslandCommand::DismissNotification, hit.index);
-                else if (hit.kind == IslandHit::ReplyNotification) startReply(*item);
-                else if (!item->appId.empty()) command(IslandCommand::OpenNotificationApp, hit.index);
-            }
-            break;
-        case IslandHit::Window: command(IslandCommand::Restore, hit.index); break;
-        case IslandHit::Pin: command(IslandCommand::Pin, hit.index); break;
-        case IslandHit::AutoMinimize: command(IslandCommand::AutoMinimize); break;
-        case IslandHit::ShowMixer: command(IslandCommand::ShowMixer); break;
-        case IslandHit::ShowCompact: command(IslandCommand::ShowCompact); break;
-        case IslandHit::HideWindowsBanners: command(IslandCommand::HideWindowsBanners); break;
-        case IslandHit::Quit: command(IslandCommand::Quit); break;
-        case IslandHit::SettingsPage:
-            view_.setSettingsPage(static_cast<IslandSettingsPage>(hit.index));
-            render();
-            break;
-        case IslandHit::SettingsDetail:
-            view_.setSettingsDetail(static_cast<IslandSettingsDetail>(hit.index));
-            render();
-            break;
-        case IslandHit::Theme: command(IslandCommand::Theme, hit.index); break;
-        case IslandHit::Swatch: applyColor(view_.swatches()[hit.index]); break;
-        case IslandHit::AutomaticTextColor: applyColor(CLR_INVALID); break;
-        case IslandHit::Font: command(IslandCommand::Font, hit.index); break;
-        case IslandHit::WindowMode: command(IslandCommand::WindowMode, hit.index); break;
-        case IslandHit::Language: command(IslandCommand::Language, hit.index); break;
-        case IslandHit::MediaPrevious: command(IslandCommand::MediaPrevious); break;
-        case IslandHit::MediaPlayPause: command(IslandCommand::MediaPlayPause); break;
-        case IslandHit::MediaNext: command(IslandCommand::MediaNext); break;
-        case IslandHit::MediaFavorite:
-            if (const auto* track = openMediaTrack(); track && favoriteRevision && track->revision == favoriteRevision &&
-                !favoriteBusy(track->favorite)) command(IslandCommand::MediaFavorite, saveFavorite_);
-            break;
-        default: break;
-        }
+    case WM_LBUTTONUP:
+        releasePointer({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         return 0;
-    }
     case WM_CAPTURECHANGED:
         endLayoutDrag(false, false);
         endSliderDrag(false);

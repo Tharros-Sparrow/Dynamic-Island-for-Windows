@@ -2,6 +2,7 @@
 
 #include "media_control_abi.h"
 #include "media_favorites.h"
+#include "windows_resources.h"
 
 #include <asyncinfo.h>
 #include <objidl.h>
@@ -26,13 +27,6 @@ using Clock = std::chrono::steady_clock;
 constexpr INT64 ticksPerMillisecond = 10'000;
 constexpr std::size_t maxCoverBytes = 4 * 1024 * 1024;
 
-struct ReleaseInterface {
-    void operator()(IUnknown* value) const { value->Release(); }
-};
-
-template<class T>
-using ComPtr = std::unique_ptr<T, ReleaseInterface>;
-
 template<class T>
 bool waitForResult(AsyncOperation<T>& operation, T& result, std::stop_token stop) {
     IAsyncInfo* raw{};
@@ -56,8 +50,10 @@ template<class T>
 ComPtr<T> asyncObject(AsyncOperation<T*>* rawOperation, std::stop_token stop) {
     const ComPtr<AsyncOperation<T*>> operation(rawOperation);
     T* output{};
-    if (operation) waitForResult(*operation, output, stop);
-    return ComPtr<T>(output);
+    const bool ready = operation && waitForResult(*operation, output, stop);
+    ComPtr<T> result(output);
+    if (!ready) result.reset();
+    return result;
 }
 
 ComPtr<Manager> connect(std::stop_token stop) {
@@ -119,21 +115,19 @@ ActiveSession activeSession(Manager& manager, bool& connected) {
 std::wstring readText(Properties& properties, HRESULT (STDMETHODCALLTYPE Properties::*get)(HSTRING*)) {
     HSTRING value{};
     (properties.*get)(&value);
+    const HString handle(value);
     UINT32 length{};
-    const auto* text = WindowsGetStringRawBuffer(value, &length);
-    std::wstring result = text ? std::wstring(text, std::min<UINT32>(length, 1024)) : std::wstring{};
-    WindowsDeleteString(value);
-    return result;
+    const auto* text = WindowsGetStringRawBuffer(handle.get(), &length);
+    return text ? std::wstring(text, std::min<UINT32>(length, 1024)) : std::wstring{};
 }
 
 MediaService sourceService(Session& session) {
     HSTRING id{};
     session.get_SourceAppUserModelId(&id);
+    const HString handle(id);
     UINT32 length{};
-    const wchar_t* text = WindowsGetStringRawBuffer(id, &length);
-    const auto service = text ? mediaService(std::wstring_view(text, length)) : MediaService::Other;
-    WindowsDeleteString(id);
-    return service;
+    const auto* text = WindowsGetStringRawBuffer(handle.get(), &length);
+    return text ? mediaService(std::wstring_view(text, length)) : MediaService::Other;
 }
 
 std::shared_ptr<const std::vector<std::uint8_t>> readCover(Properties& properties, std::stop_token stop) {
@@ -253,26 +247,16 @@ bool execute(const ActiveSession& active, const MediaTrack& track, const Playbac
     return operation && waitForResult(*operation, success, stop) && success;
 }
 
-struct Runtime {
-    HRESULT initialized = RoInitialize(RO_INIT_MULTITHREADED);
-    ~Runtime() { if (SUCCEEDED(initialized)) RoUninitialize(); }
-};
-
 } // namespace
 
 struct MediaPlayer::State {
     mutable std::mutex mutex;
-    std::condition_variable wake;
+    std::condition_variable_any wake;
     std::deque<Request> requests;
     bool watchingFavorites{};
     std::atomic_bool transferringFocus{};
     std::shared_ptr<const MediaTrack> snapshot;
     std::jthread worker{[this](std::stop_token stop) { run(stop); }};
-
-    ~State() {
-        worker.request_stop();
-        wake.notify_all();
-    }
 
     void publish(const MediaTrack* track) {
         const std::lock_guard lock(mutex);
@@ -284,8 +268,8 @@ struct MediaPlayer::State {
     }
 
     void run(std::stop_token stop) {
-        const Runtime runtime;
-        if (FAILED(runtime.initialized)) return;
+        const WinrtApartment apartment;
+        if (!apartment) return;
 
         ComPtr<Manager> manager;
         ComPtr<IUnknown> sessionIdentity;
@@ -297,7 +281,7 @@ struct MediaPlayer::State {
         auto nextCover = Clock::time_point::min();
         auto nextFavorite = Clock::time_point::min();
         auto favoriteDeadline = Clock::time_point::min();
-        std::optional<bool> expectedFavorite;
+        auto expectedFavorite = MediaFavorite::Unknown;
         bool wasWatchingFavorites = false;
 
         while (!stop.stop_requested()) {
@@ -331,7 +315,7 @@ struct MediaPlayer::State {
                     album.clear();
                     trackNumber = 0;
                     nextMetadata = nextCover = nextFavorite = now;
-                    expectedFavorite.reset();
+                    expectedFavorite = MediaFavorite::Unknown;
                 }
 
                 ComPtr<Properties> props;
@@ -355,7 +339,7 @@ struct MediaPlayer::State {
                             track.revision = ++revision;
                             track.cover.reset();
                             track.favorite = MediaFavorite::Unknown;
-                            expectedFavorite.reset();
+                            expectedFavorite = MediaFavorite::Unknown;
                             nextCover = nextFavorite = now;
                         }
                     }
@@ -381,7 +365,7 @@ struct MediaPlayer::State {
                         }
                         nextFavorite = Clock::now() + (track.favorite == MediaFavorite::Sent ? 1200ms : 400ms);
                         if (track.favorite == MediaFavorite::Pending) {
-                            expectedFavorite = save;
+                            expectedFavorite = save ? MediaFavorite::Saved : MediaFavorite::NotSaved;
                             favoriteDeadline = Clock::now() + 3s;
                         }
                         publish(&track);
@@ -399,13 +383,13 @@ struct MediaPlayer::State {
                 if (!changedTrack && track.service != MediaService::Other && !track.title.empty() &&
                     (watchFavorites || favoriteBusy(track.favorite)) && Clock::now() >= nextFavorite) {
                     const auto observed = inspectMediaFavorite(track, std::nullopt, stop);
-                    const auto desired = expectedFavorite.value_or(false) ? MediaFavorite::Saved : MediaFavorite::NotSaved;
-                    if (!expectedFavorite || observed == desired || Clock::now() >= favoriteDeadline) {
+                    if (expectedFavorite == MediaFavorite::Unknown || observed == expectedFavorite ||
+                        Clock::now() >= favoriteDeadline) {
                         track.favorite = observed;
-                        expectedFavorite.reset();
+                        expectedFavorite = MediaFavorite::Unknown;
                         publish(&track);
                     }
-                    nextFavorite = Clock::now() + (expectedFavorite ? 400ms : 2500ms);
+                    nextFavorite = Clock::now() + (expectedFavorite == MediaFavorite::Unknown ? 2500ms : 400ms);
                 }
                 if (props && !changedTrack && !track.cover && now >= nextCover && !stop.stop_requested()) {
                     track.cover = readCover(*props, stop);
@@ -415,7 +399,7 @@ struct MediaPlayer::State {
             }
 
             std::unique_lock lock(mutex);
-            wake.wait_for(lock, interval, [&] { return stop.stop_requested() || !requests.empty() || watchingFavorites != watchFavorites; });
+            wake.wait_for(lock, stop, interval, [&] { return !requests.empty() || watchingFavorites != watchFavorites; });
         }
     }
 };

@@ -46,6 +46,7 @@ Use CMake 3.21 or later with the Visual Studio 2022 generator, the **Desktop dev
 ```powershell
 cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64
 cmake --build build/release --config Release
+ctest --test-dir build/release -C Release --output-on-failure
 cpack --config build/release/CPackConfig.cmake -C Release -B dist -D "CPACK_PACKAGE_FILE_NAME=Dynamic-Island-for-Windows-x64"
 ```
 
@@ -97,6 +98,7 @@ Dynamic Island for Windows — нативная панель на C++ для Win
 ```powershell
 cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64
 cmake --build build/release --config Release
+ctest --test-dir build/release -C Release --output-on-failure
 cpack --config build/release/CPackConfig.cmake -C Release -B dist -D "CPACK_PACKAGE_FILE_NAME=Dynamic-Island-for-Windows-x64"
 ```
 

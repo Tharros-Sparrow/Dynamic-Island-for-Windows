@@ -3,6 +3,7 @@
 #include "telegram_reply.h"
 #include "whatsapp_reply.h"
 #include "windows_banners.h"
+#include "windows_resources.h"
 
 #include <objbase.h>
 #include <objidl.h>
@@ -14,8 +15,11 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 
 namespace {
@@ -25,6 +29,7 @@ constexpr wchar_t instanceMutex[] = L"Local\\AppHelper.WindowIsland";
 constexpr UINT updateMessage = WM_APP + 1;
 constexpr UINT trayMessage = WM_APP + 2;
 constexpr UINT openMessage = WM_APP + 3;
+constexpr UINT replyCompletedMessage = WM_APP + 9;
 constexpr UINT_PTR refreshTimer = 1;
 constexpr UINT_PTR pointerTimer = 2;
 constexpr ULONGLONG revealDelay = 170;
@@ -104,6 +109,12 @@ private:
         WindowId visibleWindow;
     };
 
+    struct ReplyResult {
+        HWND panel;
+        NotificationKey key;
+        bool sent;
+    };
+
     static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     void syncDisplays();
@@ -117,6 +128,8 @@ private:
     void refreshMixer(bool force = false);
     std::optional<AppNotification> checkBatteryWarnings(const std::shared_ptr<const std::vector<WirelessBattery>>& levels);
     void dismissNotifications(std::span<const NotificationKey> keys);
+    void startNotificationReply(IslandPanel& panel);
+    void finishNotificationReply();
     void changeSettings(const IslandSettings& settings);
     void handleCommand(HWND source, IslandCommand action, int index);
     void addTrayIcon();
@@ -166,6 +179,9 @@ private:
     std::int64_t notificationBannerAfter_{};
     std::int64_t quietSince_{notificationClock()};
     std::set<NotificationKey> mutedNotifications_;
+    std::mutex replyMutex_;
+    std::optional<ReplyResult> replyResult_;
+    std::jthread replyWorker_;
 };
 
 App::~App() {
@@ -253,10 +269,10 @@ void App::refresh() {
         return;
     }
 
+    finishNotificationReply();
     const auto now = GetTickCount64();
     if (saveSettingsAt_ && now >= saveSettingsAt_) {
-        settings_.save();
-        saveSettingsAt_ = 0;
+        saveSettingsAt_ = settings_.save() ? 0 : now + 1500;
     }
     const HWND foreground = GetForegroundWindow();
     const HWND active = applicationWindow(foreground);
@@ -390,6 +406,69 @@ void App::dismissNotifications(std::span<const NotificationKey> keys) {
         displayedNotifications_.reset();
         refresh();
     }
+}
+
+void App::startNotificationReply(IslandPanel& panel) {
+    const auto* item = panel.replyNotification();
+    if (!item || item->reply == NotificationReply::None) return;
+    if (replyWorker_.joinable()) {
+        panel.finishReply(false);
+        return;
+    }
+
+    try {
+        replyWorker_ = std::jthread([this, host = host_, window = panel.handle(), selected = *item, draft = panel.replyText()]
+                                    (std::stop_token stop) {
+            bool sent = false;
+            {
+                const WinrtApartment apartment;
+                if (apartment && !stop.stop_requested()) {
+                    const bool cancelable = SUCCEEDED(CoEnableCallCancellation(nullptr));
+                    {
+                        const std::stop_callback cancel(stop, [threadId = GetCurrentThreadId(), cancelable] {
+                            if (cancelable) CoCancelCall(threadId, 0);
+                        });
+                        try {
+                            if (!stop.stop_requested()) {
+                                sent = selected.reply == NotificationReply::Telegram ?
+                                    telegram_reply::send(selected, notifications_, draft) :
+                                    whatsapp_reply::sendDesktop(selected, notifications_, draft);
+                            }
+                        } catch (const std::exception&) {
+                            OutputDebugStringW(L"Dynamic Island: notification reply failed on the worker thread.\n");
+                        }
+                    }
+                    if (cancelable) CoDisableCallCancellation(nullptr);
+                }
+            }
+            if (stop.stop_requested()) return;
+            {
+                const std::lock_guard lock(replyMutex_);
+                replyResult_ = ReplyResult{window, selected.key(), sent};
+            }
+            PostMessageW(host, replyCompletedMessage, 0, 0);
+        });
+    } catch (const std::exception&) {
+        panel.finishReply(false);
+    }
+}
+
+void App::finishNotificationReply() {
+    if (stopped_ || !replyWorker_.joinable()) return;
+    std::optional<ReplyResult> result;
+    {
+        const std::lock_guard lock(replyMutex_);
+        result = std::exchange(replyResult_, std::nullopt);
+    }
+    if (!result) return;
+    replyWorker_.join();
+    const auto screen = std::ranges::find_if(screens_, [&](const auto& entry) {
+        return entry.second.panel->handle() == result->panel;
+    });
+    if (screen == screens_.end()) return;
+    auto& panel = *screen->second.panel;
+    const auto* active = panel.replyNotification();
+    if (active && active->key() == result->key) panel.finishReply(result->sent);
 }
 
 void App::trackPointer() {
@@ -607,23 +686,9 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             }
         }
         break;
-    case IslandCommand::SendNotificationReply: {
-        const auto* item = panel.replyNotification();
-        if (!item || item->reply == NotificationReply::None) break;
-        const auto selected = *item;
-        const auto draft = panel.replyText();
-        const bool sent = selected.reply == NotificationReply::Telegram ? telegram_reply::send(selected, notifications_, draft) :
-                          whatsapp_reply::sendDesktop(selected, notifications_, draft);
-        const auto current = std::ranges::find_if(screens_, [source](const auto& entry) {
-            return entry.second.panel->handle() == source;
-        });
-        if (current != screens_.end()) {
-            auto& target = *current->second.panel;
-            const auto* active = target.replyNotification();
-            if (active && active->key() == selected.key()) target.finishReply(sent);
-        }
+    case IslandCommand::SendNotificationReply:
+        startNotificationReply(panel);
         break;
-    }
     case IslandCommand::DismissNotification:
         if (open_ == &panel && panel.notificationsOpen()) {
             if (const auto* item = panel.notification(index)) {
@@ -811,6 +876,7 @@ void App::shutdown() {
     }
     windows_.restoreAll();
     windowsBanners_.restore();
+    replyWorker_.request_stop();
     open_ = nullptr;
     screens_.clear();
 }
@@ -834,6 +900,9 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         return 0;
     }
     switch (message) {
+    case replyCompletedMessage:
+        finishNotificationReply();
+        return 0;
     case islandCommandMessage:
         handleCommand(reinterpret_cast<HWND>(lParam), static_cast<IslandCommand>(LOWORD(wParam)), HIWORD(wParam));
         return 0;

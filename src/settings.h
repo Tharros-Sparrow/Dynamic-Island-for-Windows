@@ -52,5 +52,5 @@ struct IslandSettings {
     void setBackground(COLORREF value);
     void setForeground(COLORREF value);
     static IslandSettings load();
-    void save() const;
+    bool save() const;
 };

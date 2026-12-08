@@ -1,6 +1,6 @@
 #pragma once
 
-#include <windows.h>
+#include "windows_resources.h"
 
 #include <optional>
 #include <string_view>
@@ -10,11 +10,10 @@ bool isBloodyProgram(std::wstring_view image);
 
 class BloodyOsd {
 public:
-    ~BloodyOsd();
     std::optional<int> poll();
 
 private:
-    HANDLE process_{};
+    WinHandle process_;
     DWORD pid_{};
     std::optional<int> percent_;
     ULONGLONG validUntil_{};

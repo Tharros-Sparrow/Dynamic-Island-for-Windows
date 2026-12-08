@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <span>
+#include <utility>
 
 namespace {
 
@@ -69,16 +70,15 @@ std::optional<int> decodeOsd(std::span<const std::uint32_t> pixels, int width, i
     return {};
 }
 
-HANDLE workshopProcess(DWORD pid) {
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
-    if (!process) return nullptr;
+WinHandle workshopProcess(DWORD pid) {
+    WinHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid));
+    if (!process) return {};
     wchar_t image[MAX_PATH]{};
     DWORD length = MAX_PATH;
-    if (QueryFullProcessImageNameW(process, 0, image, &length)) {
+    if (QueryFullProcessImageNameW(process.get(), 0, image, &length)) {
         if (isBloodyProgram(std::wstring_view(image, length))) return process;
     }
-    CloseHandle(process);
-    return nullptr;
+    return {};
 }
 
 std::optional<int> readWindow(HWND window) {
@@ -134,14 +134,9 @@ bool isBloodyProgram(std::wstring_view image) {
     return false;
 }
 
-BloodyOsd::~BloodyOsd() {
-    if (process_) CloseHandle(process_);
-}
-
 std::optional<int> BloodyOsd::poll() {
-    if (process_ && WaitForSingleObject(process_, 0) == WAIT_OBJECT_0) {
-        CloseHandle(process_);
-        process_ = nullptr;
+    if (process_ && WaitForSingleObject(process_.get(), 0) == WAIT_OBJECT_0) {
+        process_.reset();
         pid_ = 0;
         percent_.reset();
     }
@@ -150,10 +145,9 @@ std::optional<int> BloodyOsd::poll() {
         DWORD pid{};
         GetWindowThreadProcessId(window, &pid);
         if (pid != pid_) {
-            const auto process = workshopProcess(pid);
+            auto process = workshopProcess(pid);
             if (!process) continue;
-            if (process_) CloseHandle(process_);
-            process_ = process;
+            process_ = std::move(process);
             pid_ = pid;
             percent_.reset();
         }

@@ -2,6 +2,7 @@
 
 #include "notification_abi.h"
 #include "whatsapp_reply.h"
+#include "windows_resources.h"
 
 #include <asyncinfo.h>
 #include <roapi.h>
@@ -20,22 +21,6 @@ namespace {
 using namespace notification_abi;
 using namespace std::chrono_literals;
 
-struct ReleaseInterface {
-    void operator()(IUnknown* value) const { value->Release(); }
-};
-
-template<class T>
-using ComPtr = std::unique_ptr<T, ReleaseInterface>;
-
-template<class T>
-ComPtr<T> acquire(auto get) {
-    T* raw{};
-    const HRESULT result = get(&raw);
-    ComPtr<T> value(raw);
-    if (FAILED(result)) value.reset();
-    return value;
-}
-
 template<class T, std::size_t N>
 HRESULT withLiteral(const wchar_t (&literal)[N], T action) {
     HSTRING_HEADER header{};
@@ -45,20 +30,21 @@ HRESULT withLiteral(const wchar_t (&literal)[N], T action) {
 }
 
 ComPtr<Listener> systemListener() {
-    const auto factory = acquire<ListenerStatics>([](auto** output) {
+    const auto factory = acquireCom<ListenerStatics>([](auto** output) {
         return withLiteral(L"Windows.UI.Notifications.Management.UserNotificationListener", [&](HSTRING name) {
             return RoGetActivationFactory(name, listenerStaticsId, reinterpret_cast<void**>(output));
         });
     });
     if (!factory) return {};
-    return acquire<Listener>([&](auto** output) { return factory->get_Current(output); });
+    return acquireCom<Listener>([&](auto** output) { return factory->get_Current(output); });
 }
 
 std::wstring notificationText(auto get, std::size_t limit) {
     HSTRING value{};
     const HRESULT result = get(&value);
+    const HString handle(value);
     UINT32 length{};
-    const auto* raw = WindowsGetStringRawBuffer(value, &length);
+    const auto* raw = WindowsGetStringRawBuffer(handle.get(), &length);
     std::wstring text;
     if (SUCCEEDED(result) && raw) {
         for (UINT32 i = 0; i < length && text.size() < limit; ++i) {
@@ -70,7 +56,6 @@ std::wstring notificationText(auto get, std::size_t limit) {
         }
         if (!text.empty() && text.back() == L' ') text.pop_back();
     }
-    WindowsDeleteString(value);
     return text;
 }
 
@@ -93,10 +78,10 @@ void identifyWhatsAppReply(AppNotification& entry, ToastReplyChecks& checks) {
 }
 
 void readContent(ToastEntry& item, AppNotification& entry) {
-    const auto app = acquire<AppInfo>([&](auto** output) { return item.get_AppInfo(output); });
+    const auto app = acquireCom<AppInfo>([&](auto** output) { return item.get_AppInfo(output); });
     if (app) {
         entry.appId = notificationText([&](auto* text) { return app->get_AppUserModelId(text); }, 260);
-        const auto display = acquire<AppDisplayInfo>([&](auto** output) { return app->get_DisplayInfo(output); });
+        const auto display = acquireCom<AppDisplayInfo>([&](auto** output) { return app->get_DisplayInfo(output); });
         if (display) entry.source = notificationText([&](auto* text) { return display->get_DisplayName(text); }, 96);
     }
 
@@ -104,23 +89,23 @@ void readContent(ToastEntry& item, AppNotification& entry) {
         entry.reply = NotificationReply::Telegram;
     }
 
-    const auto notification = acquire<Notification>([&](auto** output) { return item.get_Notification(output); });
+    const auto notification = acquireCom<Notification>([&](auto** output) { return item.get_Notification(output); });
     if (!notification) return;
-    const auto visual = acquire<Visual>([&](auto** output) { return notification->get_Visual(output); });
+    const auto visual = acquireCom<Visual>([&](auto** output) { return notification->get_Visual(output); });
     if (!visual) return;
-    auto binding = acquire<Binding>([&](auto** output) {
+    auto binding = acquireCom<Binding>([&](auto** output) {
         return withLiteral(L"ToastGeneric", [&](HSTRING name) { return visual->GetBinding(name, output); });
     });
     if (!binding) {
-        const auto bindings = acquire<Bindings>([&](auto** output) { return visual->get_Bindings(output); });
-        if (bindings) binding = acquire<Binding>([&](auto** output) { return bindings->GetAt(0, output); });
+        const auto bindings = acquireCom<Bindings>([&](auto** output) { return visual->get_Bindings(output); });
+        if (bindings) binding = acquireCom<Binding>([&](auto** output) { return bindings->GetAt(0, output); });
     }
     if (!binding) return;
-    const auto text = acquire<VectorView<Text>>([&](auto** output) { return binding->GetTextElements(output); });
+    const auto text = acquireCom<VectorView<Text>>([&](auto** output) { return binding->GetTextElements(output); });
     UINT32 count{};
     if (!text || FAILED(text->get_Size(&count))) return;
     for (UINT32 index = 0; index < std::min(count, 8u); ++index) {
-        const auto value = acquire<Text>([&](auto** output) { return text->GetAt(index, output); });
+        const auto value = acquireCom<Text>([&](auto** output) { return text->GetAt(index, output); });
         if (!value) continue;
         auto line = notificationText([&](auto* output) { return value->get_Text(output); }, entry.title.empty() ? 200 : 480);
         if (line.empty()) continue;
@@ -139,11 +124,11 @@ void readContent(ToastEntry& item, AppNotification& entry) {
 using SystemNotifications = VectorView<ToastEntry>;
 
 ComPtr<IAsyncInfo> asyncInfo(IUnknown& operation) {
-    return acquire<IAsyncInfo>([&](auto** output) { return operation.QueryInterface(IID_PPV_ARGS(output)); });
+    return acquireCom<IAsyncInfo>([&](auto** output) { return operation.QueryInterface(IID_PPV_ARGS(output)); });
 }
 
 ComPtr<SystemNotifications> currentNotifications(Listener& listener, std::stop_token stop) {
-    const auto operation = acquire<AsyncOperation<SystemNotifications*>>([&](auto** output) {
+    const auto operation = acquireCom<AsyncOperation<SystemNotifications*>>([&](auto** output) {
         return listener.GetNotificationsAsync(Kinds::Toast, output);
     });
     if (!operation) return {};
@@ -154,7 +139,7 @@ ComPtr<SystemNotifications> currentNotifications(Listener& listener, std::stop_t
         AsyncStatus status{};
         if (FAILED(info->get_Status(&status))) return {};
         if (status == AsyncStatus::Completed) {
-            return acquire<SystemNotifications>([&](auto** output) { return operation->GetResults(output); });
+            return acquireCom<SystemNotifications>([&](auto** output) { return operation->GetResults(output); });
         }
         if (status != AsyncStatus::Started) return {};
         std::this_thread::sleep_for(15ms);
@@ -163,18 +148,19 @@ ComPtr<SystemNotifications> currentNotifications(Listener& listener, std::stop_t
     return {};
 }
 
-std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::vector<NotificationKey>& keys,
-                                       ToastReplyChecks& checks, std::stop_token stop) {
+bool readInbox(SystemNotifications& notifications, NotificationSnapshot& snapshot,
+               ToastReplyChecks& checks, std::stop_token stop) {
     struct Candidate {
         ComPtr<ToastEntry> item;
         std::int64_t created;
         UINT32 id;
     };
     UINT32 count{};
-    if (FAILED(notifications.get_Size(&count))) return {};
+    if (FAILED(notifications.get_Size(&count))) return false;
+    auto& keys = snapshot.keys;
     std::vector<Candidate> candidates;
     for (UINT32 index = 0; index < count && !stop.stop_requested(); ++index) {
-        auto item = acquire<ToastEntry>([&](auto** output) { return notifications.GetAt(index, output); });
+        auto item = acquireCom<ToastEntry>([&](auto** output) { return notifications.GetAt(index, output); });
         UINT32 id{};
         DateTime time{};
         if (item && SUCCEEDED(item->get_Id(&id)) && SUCCEEDED(item->get_CreationTime(&time))) {
@@ -188,7 +174,7 @@ std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::
     std::partial_sort(candidates.begin(), end, candidates.end(), [](const Candidate& a, const Candidate& b) {
         return a.created != b.created ? a.created > b.created : a.id > b.id;
     });
-    std::vector<AppNotification> entries;
+    auto& entries = snapshot.items;
     entries.reserve(static_cast<std::size_t>(end - candidates.begin()));
     for (auto item = candidates.begin(); item != end && !stop.stop_requested(); ++item) {
         AppNotification entry;
@@ -198,14 +184,14 @@ std::vector<AppNotification> readInbox(SystemNotifications& notifications, std::
         identifyWhatsAppReply(entry, checks);
         entries.push_back(std::move(entry));
     }
-    return entries;
+    return true;
 }
 
 void removeNotifications(Listener& listener, std::span<const NotificationKey> keys, std::stop_token stop) {
     for (const auto& key : keys) {
         Access access{};
         if (stop.stop_requested() || FAILED(listener.GetAccessStatus(&access)) || access != Access::Allowed) return;
-        const auto item = acquire<ToastEntry>([&](auto** output) { return listener.GetNotification(key.id, output); });
+        const auto item = acquireCom<ToastEntry>([&](auto** output) { return listener.GetNotification(key.id, output); });
         DateTime created{};
         if (item && SUCCEEDED(item->get_CreationTime(&created)) && created.ticks == key.created) {
             listener.RemoveNotification(key.id);
@@ -226,7 +212,7 @@ NotificationSnapshot readSnapshot(Listener& listener, ToastReplyChecks& checks, 
         return {NotificationStatus::PermissionRequired, {}};
     }
     NotificationSnapshot result{NotificationStatus::Ready, {}, {}};
-    result.items = readInbox(*notifications, result.keys, checks, stop);
+    if (!readInbox(*notifications, result, checks, stop)) return {NotificationStatus::Unavailable, {}};
     return result;
 }
 
@@ -234,7 +220,7 @@ NotificationSnapshot readSnapshot(Listener& listener, ToastReplyChecks& checks, 
 
 struct NotificationInbox::State {
     mutable std::mutex mutex;
-    std::condition_variable wake;
+    std::condition_variable_any wake;
     bool refresh{};
     std::vector<NotificationKey> pending;
     std::shared_ptr<const NotificationSnapshot> latest = std::make_shared<NotificationSnapshot>();
@@ -250,7 +236,6 @@ struct NotificationInbox::State {
         permission.reset();
         if (worker.joinable()) {
             worker.request_stop();
-            wake.notify_all();
             worker.join();
         }
         pending.clear();
@@ -263,8 +248,8 @@ struct NotificationInbox::State {
     }
 
     void poll(std::stop_token stop) {
-        const HRESULT initialized = RoInitialize(RO_INIT_MULTITHREADED);
-        if (FAILED(initialized)) {
+        const WinrtApartment apartment;
+        if (!apartment) {
             publish({NotificationStatus::Unavailable, {}});
             return;
         }
@@ -286,10 +271,9 @@ struct NotificationInbox::State {
                 if (result.status == NotificationStatus::Unavailable) listener.reset();
                 if (!stop.stop_requested()) publish(std::move(result));
                 std::unique_lock lock(mutex);
-                wake.wait_for(lock, ready ? 1000ms : 4500ms, [&] { return refresh || stop.stop_requested(); });
+                wake.wait_for(lock, stop, ready ? 1000ms : 4500ms, [&] { return refresh; });
             }
         }
-        RoUninitialize();
     }
 };
 
@@ -318,7 +302,7 @@ void NotificationInbox::requestAccess() {
     if (SUCCEEDED(listener->GetAccessStatus(&existing)) && existing == Access::Allowed) {
         return;
     }
-    auto request = acquire<AsyncOperation<Access>>([&](auto** output) { return listener->RequestAccessAsync(output); });
+    auto request = acquireCom<AsyncOperation<Access>>([&](auto** output) { return listener->RequestAccessAsync(output); });
     auto info = request ? asyncInfo(*request) : nullptr;
     if (!info) {
         state_->publish({NotificationStatus::Unavailable, {}});
@@ -369,10 +353,10 @@ bool NotificationInbox::isCurrent(const AppNotification& notification) const {
     const auto listener = systemListener();
     Access access{};
     if (!listener || FAILED(listener->GetAccessStatus(&access)) || access != Access::Allowed) return false;
-    const auto item = acquire<ToastEntry>([&](auto** output) { return listener->GetNotification(notification.id, output); });
+    const auto item = acquireCom<ToastEntry>([&](auto** output) { return listener->GetNotification(notification.id, output); });
     DateTime created{};
     if (!item || FAILED(item->get_CreationTime(&created)) || created.ticks != notification.created) return false;
-    const auto app = acquire<AppInfo>([&](auto** output) { return item->get_AppInfo(output); });
+    const auto app = acquireCom<AppInfo>([&](auto** output) { return item->get_AppInfo(output); });
     return app && notificationText([&](auto* text) { return app->get_AppUserModelId(text); }, 260) == notification.appId;
 }
 

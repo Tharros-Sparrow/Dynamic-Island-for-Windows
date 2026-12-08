@@ -1,4 +1,5 @@
 #include "windows_toast.h"
+#include "windows_resources.h"
 
 #include <windows.h>
 #include <msxml6.h>
@@ -19,11 +20,6 @@ struct ToastActivationCallback : IUnknown {
 };
 
 constexpr GUID toastCallbackId{0x53e31837, 0x6600, 0x4a81, {0x93, 0x95, 0x75, 0xcf, 0xfe, 0x74, 0x6f, 0x94}};
-
-template<class T>
-struct Release {
-    void operator()(T* object) const { object->Release(); }
-};
 
 struct SqliteDb;
 struct SqliteStatement;
@@ -119,7 +115,7 @@ std::wstring nodeText(IXMLDOMDocument2& document, const wchar_t* xpath) {
     IXMLDOMNode* rawNode{};
     const auto found = document.selectSingleNode(selection, &rawNode);
     SysFreeString(selection);
-    const std::unique_ptr<IXMLDOMNode, Release<IXMLDOMNode>> node(rawNode);
+    const ComPtr<IXMLDOMNode> node(rawNode);
     if (found != S_OK || !node) return {};
     BSTR rawText{};
     const auto read = node->get_text(&rawText);
@@ -143,7 +139,7 @@ std::optional<std::vector<std::wstring>> readWindowsToast(const AppNotification&
     IXMLDOMDocument2* rawDocument{};
     const HRESULT created = CoCreateInstance(__uuidof(DOMDocument60), nullptr, CLSCTX_INPROC_SERVER,
                                               __uuidof(IXMLDOMDocument2), reinterpret_cast<void**>(&rawDocument));
-    const std::unique_ptr<IXMLDOMDocument2, Release<IXMLDOMDocument2>> document(rawDocument);
+    const ComPtr<IXMLDOMDocument2> document(rawDocument);
     if (FAILED(created) || !document) return {};
     document->put_async(VARIANT_FALSE);
     document->put_resolveExternals(VARIANT_FALSE);
@@ -164,7 +160,7 @@ bool activateWindowsToastReply(const GUID& activatorId, const AppNotification& i
     ToastActivationCallback* rawActivator{};
     const auto connected = CoCreateInstance(activatorId, nullptr, CLSCTX_LOCAL_SERVER | CLSCTX_DISABLE_AAA,
                                             toastCallbackId, reinterpret_cast<void**>(&rawActivator));
-    const std::unique_ptr<ToastActivationCallback, Release<ToastActivationCallback>> activator(rawActivator);
+    const ComPtr<ToastActivationCallback> activator(rawActivator);
     if (FAILED(connected) || !activator) return false;
 
     std::wstring message(text);

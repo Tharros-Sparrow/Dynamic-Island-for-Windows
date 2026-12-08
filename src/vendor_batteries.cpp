@@ -1,5 +1,6 @@
 #include "vendor_batteries.h"
 #include "bloody_osd.h"
+#include "windows_resources.h"
 
 #include <windows.h>
 #include <cfgmgr32.h>
@@ -25,27 +26,6 @@ constexpr std::wstring_view bloodyName = L"Bloody Mouse";
 constexpr std::wstring_view arctisName = L"SteelSeries Arctis 9";
 constexpr GUID automationClass{0xe22ad333, 0xb25f, 0x460c, {0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}};
 constexpr GUID automationInterface{0x34723aff, 0x0c9d, 0x49d0, {0x98, 0x96, 0x7a, 0xb5, 0x2d, 0xf8, 0xcd, 0x8a}};
-
-struct Release {
-    void operator()(IUnknown* value) const { value->Release(); }
-};
-
-template<class T>
-using ComPtr = std::unique_ptr<T, Release>;
-
-template<class T>
-ComPtr<T> acquire(auto get) {
-    T* value{};
-    const auto hr = get(&value);
-    ComPtr<T> pointer(value);
-    if (FAILED(hr)) pointer.reset();
-    return pointer;
-}
-
-struct Close {
-    void operator()(HANDLE value) const { CloseHandle(value); }
-};
-using Handle = std::unique_ptr<void, Close>;
 
 std::wstring lowercase(std::wstring_view value) {
     std::wstring result(value);
@@ -100,7 +80,7 @@ BOOL CALLBACK findVendorWindow(HWND window, LPARAM data) {
     auto& found = *reinterpret_cast<VendorWindows*>(data);
     DWORD pid{};
     GetWindowThreadProcessId(window, &pid);
-    const Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    const WinHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
     wchar_t image[MAX_PATH]{};
     DWORD length = MAX_PATH;
     if (!process || !QueryFullProcessImageNameW(process.get(), 0, image, &length)) return TRUE;
@@ -150,16 +130,16 @@ void addCandidate(std::optional<int> value, std::optional<int>& result, bool& am
 
 std::optional<int> appBattery(IUIAutomation2& automation, HWND window, bool bloody, std::stop_token stop) {
     if (!window || stop.stop_requested()) return {};
-    auto root = acquire<IUIAutomationElement>([&](auto out) { return automation.ElementFromHandle(window, out); });
-    auto cache = acquire<IUIAutomationCacheRequest>([&](auto out) { return automation.CreateCacheRequest(out); });
-    auto filter = acquire<IUIAutomationCondition>([&](auto out) { return automation.CreateTrueCondition(out); });
+    auto root = acquireCom<IUIAutomationElement>([&](auto out) { return automation.ElementFromHandle(window, out); });
+    auto cache = acquireCom<IUIAutomationCacheRequest>([&](auto out) { return automation.CreateCacheRequest(out); });
+    auto filter = acquireCom<IUIAutomationCondition>([&](auto out) { return automation.CreateTrueCondition(out); });
     if (!root || !cache || !filter) return {};
     for (PROPERTYID property : {UIA_NamePropertyId, UIA_AutomationIdPropertyId, UIA_ValueValuePropertyId, UIA_HelpTextPropertyId,
                                 UIA_IsOffscreenPropertyId, UIA_BoundingRectanglePropertyId}) {
         if (FAILED(cache->AddProperty(property))) return {};
     }
     if (FAILED(cache->put_AutomationElementMode(AutomationElementMode_None))) return {};
-    auto elements = acquire<IUIAutomationElementArray>([&](auto out) {
+    auto elements = acquireCom<IUIAutomationElementArray>([&](auto out) {
         return root->FindAllBuildCache(TreeScope_Descendants, filter.get(), cache.get(), out);
     });
     int count{};
@@ -175,7 +155,7 @@ std::optional<int> appBattery(IUIAutomation2& automation, HWND window, bool bloo
     bool ambiguous = false;
     bool ambiguousGuard = false;
     for (int i = 0; i < count && !stop.stop_requested(); ++i) {
-        auto element = acquire<IUIAutomationElement>([&](auto out) { return elements->GetElement(i, out); });
+        auto element = acquireCom<IUIAutomationElement>([&](auto out) { return elements->GetElement(i, out); });
         if (!element || offscreen(*element)) continue;
         const auto name = cachedText(*element, UIA_NamePropertyId);
         const auto id = cachedText(*element, UIA_AutomationIdPropertyId);
@@ -219,6 +199,7 @@ DWORD waitForHid(HANDLE device, OVERLAPPED& operation, BOOL finished, DWORD coun
         return GetOverlappedResult(device, &operation, &count, FALSE) ? count : 0;
     }
     CancelIoEx(device, &operation);
+    // The driver can still use the caller's buffers until cancellation completes.
     GetOverlappedResult(device, &operation, &count, TRUE);
     return 0;
 }
@@ -237,7 +218,7 @@ std::optional<int> readArctisReceiver(const wchar_t* path, std::stop_token stop)
     const auto raw = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     if (raw == INVALID_HANDLE_VALUE) return {};
-    const Handle device(raw);
+    const WinHandle device(raw);
     HIDD_ATTRIBUTES attributes{};
     attributes.Size = sizeof(attributes);
     if (!HidD_GetAttributes(raw, &attributes) || attributes.VendorID != 0x1038 || attributes.ProductID != 0x12c2) return {};
@@ -250,7 +231,7 @@ std::optional<int> readArctisReceiver(const wchar_t* path, std::stop_token stop)
     if (status != HIDP_STATUS_SUCCESS || caps.UsagePage != 0xffc0 || caps.OutputReportByteLength != 65 ||
         caps.InputReportByteLength != 65 || stop.stop_requested()) return {};
 
-    const Handle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    const WinHandle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     if (!event) return {};
     std::array<BYTE, 65> request{};
     request[1] = 0x20; // The battery-status request used by SteelSeries Engine for Arctis 9.
@@ -311,7 +292,7 @@ void appendVendorBatteries(std::vector<WirelessBattery>& batteries, std::stop_to
     VendorWindows windows;
     EnumWindows(findVendorWindow, reinterpret_cast<LPARAM>(&windows));
     if ((!bloodyKnown && !windows.bloody.empty()) || (windows.steel && !arctisKnown)) {
-        const auto automation = acquire<IUIAutomation2>([](auto out) {
+        const auto automation = acquireCom<IUIAutomation2>([](auto out) {
             return CoCreateInstance(automationClass, nullptr, CLSCTX_INPROC_SERVER, automationInterface,
                                     reinterpret_cast<void**>(out));
         });

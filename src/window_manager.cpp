@@ -98,22 +98,20 @@ bool coversMonitor(HWND window, const RECT& monitor) {
            frame.right >= monitor.right && frame.bottom >= monitor.bottom;
 }
 
-WindowManager::~WindowManager() {
-    if (taskbar_) {
-        taskbar_->Release();
-    }
-}
+WindowManager::WindowManager() = default;
+WindowManager::~WindowManager() = default;
 
 ITaskbarList* WindowManager::taskbar() {
     if (!taskbar_ && GetTickCount64() >= nextTaskbarConnection_) {
         nextTaskbarConnection_ = GetTickCount64() + 2000;
-        if (GetShellWindow() && SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-                                                           IID_PPV_ARGS(&taskbar_))) && FAILED(taskbar_->HrInit())) {
-            taskbar_->Release();
-            taskbar_ = nullptr;
+        if (GetShellWindow()) {
+            taskbar_ = acquireCom<ITaskbarList>([](auto** output) {
+                return CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(output));
+            });
+            if (taskbar_ && FAILED(taskbar_->HrInit())) taskbar_.reset();
         }
     }
-    return taskbar_;
+    return taskbar_.get();
 }
 
 bool WindowManager::removeTaskbarButton(HWND window) {
@@ -145,10 +143,7 @@ void WindowManager::restoreTaskbarButton(HWND window) {
 }
 
 void WindowManager::taskbarRecreated() {
-    if (taskbar_) {
-        taskbar_->Release();
-        taskbar_ = nullptr;
-    }
+    taskbar_.reset();
     nextTaskbarConnection_ = 0;
     for (auto& [window, state] : managed_) {
         state.tabRemoved = false;

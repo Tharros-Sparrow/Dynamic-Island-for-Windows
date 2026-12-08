@@ -330,7 +330,7 @@ std::wstring mediaTime(std::int64_t milliseconds) {
     return result;
 }
 
-std::shared_ptr<Bitmap> decodeCover(const std::vector<std::uint8_t>& bytes) {
+std::unique_ptr<Bitmap> decodeCover(const std::vector<std::uint8_t>& bytes) {
     if (bytes.empty()) return {};
     IStream* raw{};
     if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &raw))) return {};
@@ -346,7 +346,7 @@ std::shared_ptr<Bitmap> decodeCover(const std::vector<std::uint8_t>& bytes) {
     const auto height = static_cast<INT>(source.GetHeight());
     if (source.GetLastStatus() != Ok || width <= 0 || height <= 0 || width > 4096 || height > 4096) return {};
     constexpr int extent = 160;
-    auto cover = std::make_shared<Bitmap>(extent, extent, PixelFormat32bppPARGB);
+    auto cover = std::make_unique<Bitmap>(extent, extent, PixelFormat32bppPARGB);
     Graphics graphics(cover.get());
     graphics.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     const int square = std::min(width, height);
@@ -561,25 +561,18 @@ void slider(Graphics& graphics, Box box, int percent, const Palette& color, bool
 
 } // namespace
 
-IslandView::~IslandView() {
-    for (const auto& [window, cached] : icons_) {
-        if (cached.icon) {
-            DestroyIcon(cached.icon);
-        }
-    }
-}
+IslandView::IslandView() = default;
+IslandView::~IslandView() = default;
 
 HICON IslandView::icon(const WindowId& id, UINT dpi, int pixels) {
-    auto [cached, inserted] = icons_.try_emplace(id.handle, CachedIcon{id});
-    if (inserted || cached->second.dpi != dpi || cached->second.pixels != pixels) {
-        if (cached->second.icon) {
-            DestroyIcon(cached->second.icon);
-        }
-        cached->second.icon = loadWindowIcon(id, dpi, pixels);
-        cached->second.dpi = dpi;
-        cached->second.pixels = pixels;
+    auto& cached = icons_[id.handle];
+    if (cached.id != id || cached.dpi != dpi || cached.pixels != pixels) {
+        cached.icon.reset(loadWindowIcon(id, dpi, pixels));
+        cached.id = id;
+        cached.dpi = dpi;
+        cached.pixels = pixels;
     }
-    return cached->second.icon;
+    return cached.icon.get();
 }
 
 bool IslandView::setEntries(std::vector<WindowEntry> minimized) {
@@ -592,13 +585,7 @@ bool IslandView::setEntries(std::vector<WindowEntry> minimized) {
     const auto match = std::ranges::find(minimized_, selection, &WindowEntry::id);
     selected_ = match == minimized_.end() ? -1 : static_cast<int>(match - minimized_.begin());
     std::erase_if(icons_, [this](const auto& item) {
-        if (std::ranges::find(minimized_, item.second.id, &WindowEntry::id) != minimized_.end()) {
-            return false;
-        }
-        if (item.second.icon) {
-            DestroyIcon(item.second.icon);
-        }
-        return true;
+        return std::ranges::find(minimized_, item.second.id, &WindowEntry::id) == minimized_.end();
     });
     return true;
 }
@@ -1018,6 +1005,53 @@ bool IslandView::animateContour(POINT origin, SIZE size, bool animate) {
     return animate && (awaitingSample || contourMotion_.value != 0 || contourMotion_.velocity != 0);
 }
 
+struct IslandView::FramePlacement {
+    POINT origin;
+    IslandEdge edge;
+    bool corner;
+    bool farCorner;
+    float attachment;
+};
+
+IslandView::FramePlacement IslandView::placeFrame(const RECT& area, SIZE size) {
+    POINT origin = framePosition(area, size, horizontalAnchor(), verticalAnchor());
+    if (movePreview_) {
+        const LONG travelX = std::max(0L, area.right - area.left - size.cx);
+        const LONG travelY = std::max(0L, area.bottom - area.top - size.cy);
+        const LONG x = std::clamp(movePreview_->x - area.left, 0L, travelX);
+        const LONG y = std::clamp(movePreview_->y - area.top, 0L, travelY);
+        if (travelX) anchorMotion_.settle(static_cast<float>(x) / travelX);
+        if (travelY) verticalMotion_.settle(static_cast<float>(y) / travelY);
+        origin = {area.left + x, area.top + y};
+    }
+
+    const std::array gaps{origin.y - area.top, area.bottom - origin.y - size.cy,
+                          origin.x - area.left, area.right - origin.x - size.cx};
+    if (movePreview_) {
+        const auto nearest = std::ranges::min_element(gaps);
+        // Keep the current attachment when two edges meet at the same distance.
+        if (*nearest < gaps[static_cast<std::size_t>(dropEdge())]) {
+            previewEdge_ = static_cast<IslandEdge>(nearest - gaps.begin());
+        }
+    }
+
+    const auto attachedEdge = dropEdge();
+    const bool joinsSide = isSideEdge(attachedEdge);
+    const LONG primaryGap = gaps[static_cast<std::size_t>(attachedEdge)];
+    const std::size_t alongStart = joinsSide ? 0 : 2;
+    const bool farCorner = movePreview_ ? gaps[alongStart + 1] < gaps[alongStart] : settings_.edgePosition == edgePositionSteps;
+    const LONG alongGap = gaps[alongStart + farCorner];
+    const bool corner = movePreview_ ? std::max(primaryGap, alongGap) <= cornerSnapDistance * scale_ :
+                        (settings_.edgePosition == 0 || settings_.edgePosition == edgePositionSteps) && primaryGap == 0 && alongGap == 0;
+    if (corner && movePreview_) {
+        anchorMotion_.settle((joinsSide ? attachedEdge == IslandEdge::Right : farCorner) ? 1.0f : 0.0f);
+        verticalMotion_.settle((joinsSide ? farCorner : attachedEdge == IslandEdge::Bottom) ? 1.0f : 0.0f);
+        origin = framePosition(area, size, horizontalAnchor(), verticalAnchor());
+    }
+    const float attachment = std::clamp(1.0f - primaryGap / (48 * scale_), 0.0f, 1.0f);
+    return {origin, attachedEdge, corner, farCorner, attachment};
+}
+
 bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool animate, NotificationReplyEditor* replyEditor) {
     const auto& strings = labels();
     const auto& windows = minimized_;
@@ -1099,39 +1133,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const bool showNavigation = side ? showSidebar : showExpanded;
 
     SIZE size{std::max(1L, std::lround(width_ * scale)), std::max(1L, std::lround(height_ * scale))};
-    POINT origin = framePosition(workArea, size, horizontalAnchor(), verticalAnchor());
-    if (movePreview_) {
-        const LONG travelX = std::max(0L, workArea.right - workArea.left - size.cx);
-        const LONG travelY = std::max(0L, workArea.bottom - workArea.top - size.cy);
-        const LONG x = std::clamp(movePreview_->x - workArea.left, 0L, travelX);
-        const LONG y = std::clamp(movePreview_->y - workArea.top, 0L, travelY);
-        if (travelX) anchorMotion_.settle(static_cast<float>(x) / travelX);
-        if (travelY) verticalMotion_.settle(static_cast<float>(y) / travelY);
-        origin = {workArea.left + x, workArea.top + y};
-    }
-    const std::array gaps{origin.y - workArea.top, workArea.bottom - origin.y - size.cy,
-                          origin.x - workArea.left, workArea.right - origin.x - size.cx};
-    if (movePreview_) {
-        const auto nearest = std::ranges::min_element(gaps);
-        // Keep the current attachment when two edges meet at the same distance.
-        if (*nearest < gaps[static_cast<std::size_t>(dropEdge())]) {
-            previewEdge_ = static_cast<IslandEdge>(nearest - gaps.begin());
-        }
-    }
-    const IslandEdge attachedEdge = dropEdge();
+    auto [origin, attachedEdge, corner, farCorner, attachment] = placeFrame(workArea, size);
     const bool joinsSide = isSideEdge(attachedEdge);
-    const LONG primaryGap = gaps[static_cast<std::size_t>(attachedEdge)];
-    const std::size_t alongStart = joinsSide ? 0 : 2;
-    const bool farCorner = movePreview_ ? gaps[alongStart + 1] < gaps[alongStart] : settings_.edgePosition == edgePositionSteps;
-    const LONG alongGap = gaps[alongStart + farCorner];
-    const bool corner = movePreview_ ? std::max(primaryGap, alongGap) <= cornerSnapDistance * scale :
-                        (settings_.edgePosition == 0 || settings_.edgePosition == edgePositionSteps) && primaryGap == 0 && alongGap == 0;
-    if (corner && movePreview_) {
-        anchorMotion_.settle((joinsSide ? attachedEdge == IslandEdge::Right : farCorner) ? 1.0f : 0.0f);
-        verticalMotion_.settle((joinsSide ? farCorner : attachedEdge == IslandEdge::Bottom) ? 1.0f : 0.0f);
-        origin = framePosition(workArea, size, horizontalAnchor(), verticalAnchor());
-    }
-    const float attachment = std::clamp(1.0f - primaryGap / (48 * scale), 0.0f, 1.0f);
     const bool contourMoving = animateContour(origin, size, animate);
     POINT source{};
     BLENDFUNCTION blending{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -1143,15 +1146,12 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     info.bmiHeader.biBitCount = 32;
     info.bmiHeader.biCompression = BI_RGB;
     void* pixels{};
-    const HBITMAP dib = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
-    const HDC canvas = CreateCompatibleDC(nullptr);
-    if (!dib || !canvas) {
-        if (dib) DeleteObject(dib);
-        if (canvas) DeleteDC(canvas);
-        return false;
-    }
-
     interactive_.clear();
+    const std::unique_ptr<std::remove_pointer_t<HBITMAP>, decltype(&DeleteObject)> dib(
+        CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0), DeleteObject);
+    const std::unique_ptr<std::remove_pointer_t<HDC>, decltype(&DeleteDC)> canvas(CreateCompatibleDC(nullptr), DeleteDC);
+    if (!dib || !canvas || !pixels) return false;
+
     std::optional<ReplyEditorStyle> replyStyle;
     {
         Bitmap bitmap(size.cx, size.cy, size.cx * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(pixels));
@@ -1588,13 +1588,13 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         } else if (showExpanded && audio) {
             const auto drawLevel = [&](int index, Box row, bool prominent) {
                 const auto& level = levels_[index];
-                fill(graphics, row, prominent ? 18 : 11, color.tile);
+                fill(graphics, row, prominent ? 18.0f : 11.0f, color.tile);
                 const float labelHeight = prominent ? 39.0f : 24.0f;
                 const float percentWidth = prominent ? 65.0f : 46.0f;
                 drawText(level.label, {row.x + 13, row.y + 2, row.width - percentWidth - 26, labelHeight},
                          color.ink, 13, index == 0 ? FontStyleBold : FontStyleRegular);
                 drawText(std::to_wstring(level.percent) + L"%", {row.right() - percentWidth - 12, row.y + 2, percentWidth, labelHeight},
-                         color.accent, prominent ? 21 : 12, FontStyleBold, StringAlignmentFar);
+                         color.accent, prominent ? 21.0f : 12.0f, FontStyleBold, StringAlignmentFar);
                 const Box track{row.x + 4, row.y + labelHeight, row.width - 8, row.height - labelHeight - 2};
                 const IslandHit action{IslandHit::Volume, index};
                 slider(graphics, track, level.percent, color, hover_ == action);
@@ -2032,9 +2032,13 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
         graphics.DrawPath(&outline, &shape);
     }
 
-    const HGDIOBJ previous = SelectObject(canvas, dib);
+    const HGDIOBJ previous = SelectObject(canvas.get(), dib.get());
+    if (!previous || previous == HGDI_ERROR) {
+        interactive_.clear();
+        return false;
+    }
     if (replyEditor && replyStyle) {
-        replyEditor->paint(canvas, *replyStyle);
+        replyEditor->paint(canvas.get(), *replyStyle);
         GdiFlush();
         // GDI's EDIT paint updates RGB only; its background is opaque in the layered bitmap.
         const auto& bounds = replyStyle->bounds;
@@ -2043,9 +2047,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             for (LONG x = bounds.left; x < bounds.right; ++x) argb[y * size.cx + x] |= 0xff000000;
         }
     }
-    UpdateLayeredWindow(window, nullptr, &origin, &size, canvas, &source, 0, &blending, ULW_ALPHA);
-    SelectObject(canvas, previous);
-    DeleteDC(canvas);
-    DeleteObject(dib);
-    return moving || contourMoving;
+    const BOOL displayed = UpdateLayeredWindow(window, nullptr, &origin, &size, canvas.get(), &source, 0, &blending, ULW_ALPHA);
+    SelectObject(canvas.get(), previous);
+    if (!displayed) interactive_.clear();
+    return displayed && (moving || contourMoving);
 }

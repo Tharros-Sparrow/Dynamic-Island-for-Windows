@@ -1,4 +1,5 @@
 #include "audio_mixer.h"
+#include "windows_resources.h"
 
 #include <windows.h>
 #include <audiopolicy.h>
@@ -12,26 +13,18 @@
 
 namespace {
 
-struct ReleaseInterface {
-    void operator()(IUnknown* value) const { value->Release(); }
-};
-
-template<class Interface>
-using ComPtr = std::unique_ptr<Interface, ReleaseInterface>;
-
 struct FreeString {
     void operator()(wchar_t* value) const { CoTaskMemFree(value); }
 };
 
 std::wstring executablePath(DWORD process) {
-    const HANDLE handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process);
+    const WinHandle handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, process));
     if (!handle) {
         return {};
     }
     std::wstring path(1024, L'\0');
     DWORD length = static_cast<DWORD>(path.size());
-    const BOOL read = QueryFullProcessImageNameW(handle, 0, path.data(), &length);
-    CloseHandle(handle);
+    const BOOL read = QueryFullProcessImageNameW(handle.get(), 0, path.data(), &length);
     path.resize(read ? length : 0);
     return path;
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "windows_resources.h"
+
 #include <windows.h>
 
 #include <string>
@@ -39,6 +41,7 @@ using WindowsByMonitor = std::unordered_map<HMONITOR, MonitorWindows>;
 
 class WindowManager {
 public:
+    WindowManager();
     ~WindowManager();
     void refresh(HWND foreground, WindowsByMonitor& monitors, bool collect, WindowId returning);
     bool requestActivation(const WindowId& window);
@@ -65,7 +68,7 @@ private:
     void restoreTaskbarButton(HWND window);
     bool isPinned(const WindowId& window) const;
 
-    ITaskbarList* taskbar_{};
+    ComPtr<ITaskbarList> taskbar_;
     ULONGLONG nextTaskbarConnection_{};
     std::unordered_map<HWND, ManagedWindow> managed_;
     std::unordered_map<HWND, PinOverride> pinOverrides_;

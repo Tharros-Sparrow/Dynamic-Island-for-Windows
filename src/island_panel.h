@@ -69,6 +69,9 @@ private:
 
     static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    void movePointer(HWND window, POINT point, WPARAM buttons);
+    void showHoverTip(POINT point);
+    void releasePointer(POINT point);
     RECT edgeZone() const;
     void render();
     void clearBanner();
