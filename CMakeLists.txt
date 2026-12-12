@@ -51,7 +51,7 @@ add_executable(${PROJECT_NAME} WIN32
 )
 configure_island_target(${PROJECT_NAME})
 target_link_libraries(${PROJECT_NAME} PRIVATE user32 gdi32 gdiplus dwmapi shell32 ole32 uuid comctl32 runtimeobject shcore
-    cfgmgr32 bluetoothapis bthprops hid oleaut32 advapi32)
+    cfgmgr32 bluetoothapis bthprops hid oleaut32 advapi32 d2d1 dwrite windowscodecs)
 
 if(MSVC)
     set_property(TARGET ${PROJECT_NAME} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

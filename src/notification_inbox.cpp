@@ -39,6 +39,12 @@ ComPtr<Listener> systemListener() {
     return acquireCom<Listener>([&](auto** output) { return factory->get_Current(output); });
 }
 
+void trimNotificationText(std::wstring& text, std::size_t limit) {
+    if (text.size() > limit) text.resize(limit);
+    if (!text.empty() && text.back() >= 0xD800 && text.back() <= 0xDBFF) text.pop_back();
+    while (!text.empty() && text.back() == L' ') text.pop_back();
+}
+
 std::wstring notificationText(auto get, std::size_t limit) {
     HSTRING value{};
     const HRESULT result = get(&value);
@@ -54,7 +60,7 @@ std::wstring notificationText(auto get, std::size_t limit) {
                 text.push_back(raw[i]);
             }
         }
-        if (!text.empty() && text.back() == L' ') text.pop_back();
+        trimNotificationText(text, limit);
     }
     return text;
 }
@@ -114,9 +120,7 @@ void readContent(ToastEntry& item, AppNotification& entry) {
         } else if (entry.body.size() < 480) {
             if (!entry.body.empty()) entry.body += L" · ";
             entry.body += line;
-            if (entry.body.size() >= 480) {
-                entry.body.resize(480);
-            }
+            trimNotificationText(entry.body, 480);
         }
     }
 }

@@ -1,10 +1,14 @@
 #include "island_view.h"
+#include "windows_resources.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
 #include <commctrl.h>
 #include <commoncontrols.h>
+#include <d2d1.h>
+#include <dwrite.h>
 #include <shellapi.h>
+#include <wincodec.h>
 
 #include <algorithm>
 #include <array>
@@ -234,6 +238,85 @@ void text(Graphics& graphics, const FontFamily& family, std::wstring_view value,
     }
     SolidBrush brush(color);
     graphics.DrawString(value.data(), static_cast<INT>(value.size()), &font, box.rect(), &format, &brush);
+}
+
+bool mayContainEmoji(std::wstring_view value) {
+    return std::ranges::any_of(value, [](wchar_t ch) {
+        return (ch >= 0xD800 && ch <= 0xDBFF) || (ch >= 0x2194 && ch <= 0x2BFF) ||
+               ch == 0xFE0F || ch == 0x00A9 || ch == 0x00AE || ch == 0x203C || ch == 0x2049 ||
+               ch == 0x20E3 || ch == 0x2122 || ch == 0x2139 || ch == 0x3030 || ch == 0x303D ||
+               ch == 0x3297 || ch == 0x3299;
+    });
+}
+
+bool drawColorText(Graphics& graphics, const FontFamily& family, std::wstring_view value, Box box,
+                   Color color, float size, INT weight, float scale) {
+    if (box.width <= 0 || box.height <= 0 || !mayContainEmoji(value)) return false;
+    static const auto direct2d = acquireCom<ID2D1Factory>([](auto** output) {
+        return D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, output);
+    });
+    static const auto directWrite = acquireCom<IDWriteFactory>([](auto** output) {
+        return DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(output));
+    });
+    if (!direct2d || !directWrite) return false;
+
+    wchar_t fontName[LF_FACESIZE]{};
+    if (family.GetFamilyName(fontName) != Ok) return false;
+    const auto format = acquireCom<IDWriteTextFormat>([&](auto** output) {
+        return directWrite->CreateTextFormat(fontName, nullptr,
+            weight == FontStyleBold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"", output);
+    });
+    if (!format) return false;
+    const auto ellipsis = acquireCom<IDWriteInlineObject>([&](auto** output) {
+        return directWrite->CreateEllipsisTrimmingSign(format.get(), output);
+    });
+    if (!ellipsis) return false;
+    const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+    if (FAILED(format->SetTrimming(&trimming, ellipsis.get())) ||
+        FAILED(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
+        FAILED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER))) return false;
+
+    // The layered window uses premultiplied alpha. Composite the rendered text into its existing GDI+ frame.
+    const auto wic = acquireCom<IWICImagingFactory>([](auto** output) {
+        return CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(output));
+    });
+    if (!wic) return false;
+    const auto width = static_cast<UINT>(std::ceil(box.width * scale));
+    const auto height = static_cast<UINT>(std::ceil(box.height * scale));
+    const auto surface = acquireCom<IWICBitmap>([&](auto** output) {
+        return wic->CreateBitmap(width, height, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, output);
+    });
+    if (!surface) return false;
+    const auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96 * scale, 96 * scale);
+    const auto target = acquireCom<ID2D1RenderTarget>([&](auto** output) {
+        return direct2d->CreateWicBitmapRenderTarget(surface.get(), properties, output);
+    });
+    if (!target) return false;
+    const auto brush = acquireCom<ID2D1SolidColorBrush>([&](auto** output) {
+        return target->CreateSolidColorBrush(D2D1::ColorF(color.GetValue() & 0xFFFFFFu, color.GetAlpha() / 255.0f), output);
+    });
+    if (!brush) return false;
+    target->BeginDraw();
+    target->Clear(D2D1::ColorF(0u, 0.0f));
+    target->DrawText(value.data(), static_cast<UINT32>(value.size()), format.get(),
+                     D2D1::RectF(0, 0, box.width, box.height), brush.get(),
+                     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    if (FAILED(target->EndDraw())) return false;
+
+    const auto pixels = acquireCom<IWICBitmapLock>([&](auto** output) {
+        return surface->Lock(nullptr, WICBitmapLockRead, output);
+    });
+    if (!pixels) return false;
+    UINT stride{}, bytes{};
+    BYTE* data{};
+    if (FAILED(pixels->GetStride(&stride)) || FAILED(pixels->GetDataPointer(&bytes, &data))) return false;
+    Bitmap bitmap(static_cast<INT>(width), static_cast<INT>(height), static_cast<INT>(stride), PixelFormat32bppPARGB, data);
+    return graphics.DrawImage(&bitmap, RectF(box.x, box.y, static_cast<float>(width) / scale,
+                                            static_cast<float>(height) / scale), 0.0f, 0.0f,
+                              static_cast<float>(width), static_cast<float>(height), UnitPixel) == Ok;
 }
 
 void stackGlyph(Graphics& graphics, float x, float y, Color color) {
@@ -1182,6 +1265,13 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             }
             text(graphics, settingsOpen_ ? uiFont : islandFont, value, box, ink, size, weight, align, settings_.opacity < 70, wrap);
         };
+        const auto drawNotificationText = [&](std::wstring_view value, Box box, Color ink, float size,
+                                              INT weight = FontStyleRegular) {
+            const Color tint = foreground == CLR_INVALID ? ink : islandInk;
+            if (!drawColorText(graphics, islandFont, value, box, tint, size, weight, scale)) {
+                drawText(value, box, ink, size, weight);
+            }
+        };
         Box hitClip{0, 0, width_, height_};
         const auto hit = [this, &hitClip](IslandHit action, Box box) {
             const float x = std::max(box.x, hitClip.x);
@@ -1309,8 +1399,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             const bool canReply = item.reply != NotificationReply::None && !reply;
             const float labelWidth = card.width - (canReply ? 107 : 78);
             drawText(notificationName(item), {x, card.y + 8, labelWidth, 20}, color.secondary, 11);
-            drawText(item.title, {x, card.y + 28, labelWidth, 24}, color.ink, 15, FontStyleBold);
-            drawText(item.body, {x, card.y + 53, labelWidth, 24}, color.secondary, 12);
+            drawNotificationText(item.title, {x, card.y + 28, labelWidth, 24}, color.ink, 15, FontStyleBold);
+            drawNotificationText(item.body, {x, card.y + 53, labelWidth, 24}, color.secondary, 12);
             if (bannerOpen_) {
                 dismissButton({IslandHit::DismissNotificationBanner}, {card.right() - 34, card.y + 7, 27, 28});
                 if (canReply) {
@@ -1765,8 +1855,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                     const float width = card.width - 80 - replyWidth;
                     const float sourceY = card.y + (item.title.empty() ? 22 : 4);
                     drawText(notificationName(item), {x, sourceY, width, 18}, color.secondary, 11);
-                    drawText(item.title, {x, card.y + 21, width, 22}, color.ink, 14, FontStyleBold);
-                    drawText(item.body, {x, card.y + 42, width, 19}, color.secondary, 12);
+                    drawNotificationText(item.title, {x, card.y + 21, width, 22}, color.ink, 14, FontStyleBold);
+                    drawNotificationText(item.body, {x, card.y + 42, width, 19}, color.secondary, 12);
                     if (replying) drawReply(card, card.y + 65);
                     if (!item.appId.empty()) hit(action, card);
                 }
