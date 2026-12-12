@@ -17,8 +17,8 @@
 namespace Gdiplus { class Bitmap; }
 
 enum class IslandTab { Windows, Audio, Media, Notifications };
-enum class IslandSettingsPage { Layout, Appearance, General };
-enum class IslandSettingsDetail { Overview, BackgroundColor, TextColor, Themes, Fonts, Language, AppDisplay };
+enum class IslandSettingsPage { Appearance, General };
+enum class IslandSettingsDetail { Overview, BackgroundColor, TextColor, Themes, Fonts, Language, AppDisplay, Layout };
 
 inline constexpr std::array islandSwatches{
     defaultIslandColor, RGB(41, 47, 60), RGB(77, 89, 107), RGB(166, 178, 195), RGB(231, 234, 241), RGB(255, 255, 255),
@@ -32,8 +32,8 @@ struct IslandSliderTrack {
 
 struct IslandHit {
     enum Kind {
-        None, Expand, Collapse, Gear, PanelPin, Tab, Window, Pin, AutoMinimize, ShowMixer, ShowCompact, HideWindowsBanners,
-        Quit, SettingsPage, SettingsDetail, MoveIsland, ResizeIsland, Opacity, Font, Theme, Swatch, ColorChannel,
+        None, Expand, Collapse, Gear, PanelPin, Tab, Window, Pin, AutoMinimize, ShowMixer, ShowCompact,
+        Quit, SettingsPage, SettingsDetail, MoveIsland, ResizeIsland, MonitorMode, Opacity, Font, Theme, Swatch, ColorChannel,
         AutomaticTextColor, WindowMode, Language, Volume, MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, MediaFavorite,
         NotificationTab, NotificationBanner, EnableNotifications, DisableNotifications, NotificationSettings,
         NotificationRow, ClearNotifications, DismissNotification, DismissNotificationBanner, Battery, BatteryOverflow,
@@ -173,7 +173,7 @@ private:
     std::unordered_map<HWND, CachedIcon> icons_;
     IslandSettings settings_;
     IslandTab tab_{IslandTab::Windows};
-    IslandSettingsPage settingsPage_{IslandSettingsPage::Layout};
+    IslandSettingsPage settingsPage_{IslandSettingsPage::Appearance};
     IslandSettingsDetail settingsDetail_{IslandSettingsDetail::Overview};
     bool expanded_{};
     bool pinned_{};

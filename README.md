@@ -12,7 +12,9 @@ Download `Dynamic-Island-for-Windows-x64.zip` from [GitHub Releases](https://git
 
 If the published ZIP predates a feature described below, follow [Build from source](#build-from-source) to package the current code.
 
-Move the pointer to the compact island or press **Ctrl+Alt+Space** to open the panel. Use the gear icon to open settings. The **Layout** page has handles for dragging the island to an edge or corner and resizing it. The tray icon gives you access to the panel and the exit command.
+Move the pointer to the compact island or press **Ctrl+Alt+Space** to open the panel. Use the gear icon to open settings. **Appearance → Size and position** has handles for dragging the island to an edge or corner and resizing it. The tray icon gives you access to the panel and the exit command.
+
+Under **Size and position → Show island**, choose **On this monitor** or **On all monitors**. To set separate positions, show the island on all monitors and drag it using the handle in each monitor's own panel.
 
 ### Features
 
@@ -20,12 +22,12 @@ Move the pointer to the compact island or press **Ctrl+Alt+Space** to open the p
 - Restore minimized apps from a list or an icon-only view. Automatic minimizing is optional.
 - View the current track and control playback. Seeking depends on the player and track. The island can mark favorites in supported Spotify and Yandex Music sessions. The volume mixer adjusts individual audio sessions.
 - View Windows notifications, dismiss them individually, and track notifications muted by Do Not Disturb. Double-click the bell to toggle Do Not Disturb.
-- See the battery percentage for supported wireless devices. The island warns at low charge and colors battery indicators yellow below 30% and red below 20%.
+- See the battery percentage for supported wireless devices and Sony DualSense or DualSense Edge controllers. Sony reports charge in ranges, so the island marks estimated percentages with **≈**. The island warns at low charge and colors battery indicators yellow below 30% and red below 20%.
 - Customize the background, opacity, font, and text color. Gruvbox presets and English and Russian interfaces are available.
 
 ### Notifications and replies
 
-Enable access in the island’s **Notifications** section and confirm the Windows permission prompt. Select a notification to open its app, or use **×** to dismiss it. **Show banners only in the island** hides Windows notification pop-ups while the island handles them.
+Enable access in the island’s **Notifications** section and confirm the Windows permission prompt. Select a notification to open its app, or use **×** to dismiss it. While the island handles notifications, it shows its own banners and hides Windows notification pop-ups.
 
 When a notification offers **Reply**, select it, type in the card, and press **Send** or **Enter**.
 
@@ -64,7 +66,9 @@ Dynamic Island for Windows — нативная панель на C++ для Win
 
 Если опубликованный ZIP вышел раньше нужной функции, соберите текущий код по инструкции [ниже](#сборка-из-исходного-кода).
 
-Наведите курсор на компактный остров или нажмите **Ctrl+Alt+Space**, чтобы раскрыть панель. Шестерёнка открывает настройки. В разделе **Размер и положение** есть ручки для перетаскивания острова к краю или углу экрана и изменения его размера. Меню значка в области уведомлений позволяет открыть панель и выйти из приложения.
+Наведите курсор на компактный остров или нажмите **Ctrl+Alt+Space**, чтобы раскрыть панель. Шестерёнка открывает настройки. В разделе **Оформление → Размер и положение** есть ручки для перетаскивания острова к краю или углу экрана и изменения его размера. Меню значка в области уведомлений позволяет открыть панель и выйти из приложения.
+
+В разделе **Размер и положение → Показывать остров** выберите **На этом мониторе** или **На всех мониторах**. Чтобы задать разные положения, включите отображение на всех мониторах и перетащите остров за ручку в настройках панели на каждом экране.
 
 ### Возможности
 
@@ -72,12 +76,12 @@ Dynamic Island for Windows — нативная панель на C++ для Win
 - Восстановление свёрнутых приложений из списка или из режима «Только иконка». Автосворачивание окон можно включить в настройках.
 - Отображение текущего трека и управление воспроизведением. Перемотка зависит от плеера и трека. Остров позволяет отмечать избранное в поддерживаемых сеансах Spotify и Яндекс Музыки. В микшере можно менять громкость отдельных аудиосеансов.
 - Просмотр и удаление отдельных уведомлений Windows и счётчик заглушенных уведомлений. Двойной щелчок по колокольчику переключает режим «Не беспокоить».
-- Процент заряда поддерживаемых беспроводных устройств. Остров предупреждает о низком заряде. Индикатор становится жёлтым при заряде ниже 30% и красным при заряде ниже 20%.
+- Процент заряда поддерживаемых беспроводных устройств и геймпадов Sony DualSense и DualSense Edge. Контроллеры Sony передают заряд диапазонами, поэтому оценка отмечается символом **≈**. Остров предупреждает о низком заряде. Индикатор становится жёлтым при заряде ниже 30% и красным при заряде ниже 20%.
 - Настройка фона, прозрачности, шрифта и цвета текста. Доступны варианты Gruvbox, а также английский и русский языки интерфейса.
 
 ### Уведомления и ответы
 
-Включите доступ в разделе **Уведомления** острова и подтвердите разрешение Windows. Нажатие на уведомление открывает приложение, а кнопка **×** закрывает отдельное уведомление. Настройка **Баннеры только в острове** скрывает всплывающие баннеры Windows, пока остров обрабатывает уведомления.
+Включите доступ в разделе **Уведомления** острова и подтвердите разрешение Windows. Нажатие на уведомление открывает приложение, а кнопка **×** закрывает отдельное уведомление. Пока остров обрабатывает уведомления, он показывает свои баннеры и скрывает всплывающие баннеры Windows.
 
 Если в карточке есть кнопка **Ответить**, нажмите её, введите текст и выберите **Отправить** или нажмите **Enter**.
 

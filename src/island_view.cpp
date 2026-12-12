@@ -39,8 +39,9 @@ constexpr float batteryWidth = 70;
 constexpr float batteryOverflowWidth = 32;
 constexpr float sideCompactWidth = 56;
 constexpr float sidePadding = 24;
-constexpr float sideMediaHeight = 24;
-constexpr float sideArrowHeight = 25;
+constexpr float sideCompactPitch = 41;
+constexpr float sideIconOffset = 12;
+constexpr float sideArrowHeight = 2 * sideIconOffset;
 constexpr float cornerSnapDistance = 32;
 constexpr float sideNavigationWidth = 44;
 constexpr float sideNavigationItemSize = 28;
@@ -48,9 +49,7 @@ constexpr float sideNavigationPitch = 36;
 constexpr float sideWindowIconWidth = 112;
 constexpr float sideWindowIconRowHeight = 52;
 constexpr float sideWindowNamedWidth = 248;
-constexpr float sideStatusHeight = 41;
-constexpr float sideOverflowHeight = 28;
-constexpr float sideCompactLength = 2 * sidePadding + 2 * sideStatusHeight + sideArrowHeight;
+constexpr float sideCompactLength = 2 * sidePadding + 2 * sideCompactPitch + sideArrowHeight;
 constexpr float settingsHeight = 321;
 constexpr float emptyHeight = 67;
 constexpr std::array languageNames{L"Русский", L"English"};
@@ -464,10 +463,29 @@ void mouseGlyph(Graphics& graphics, float x, float y, Color ink) {
     graphics.DrawLine(&pen, x, y - 4.5f, x, y - 1.5f);
 }
 
+void gamepadGlyph(Graphics& graphics, float x, float y, Color ink) {
+    GraphicsPath outline;
+    outline.AddLine(x - 3.5f, y - 4.5f, x + 3.5f, y - 4.5f);
+    outline.AddBezier(x + 3.5f, y - 4.5f, x + 5.5f, y - 4.5f, x + 6, y - 2, x + 6.5f, y + 2.5f);
+    outline.AddBezier(x + 6.5f, y + 2.5f, x + 7, y + 5, x + 4.5f, y + 5, x + 3, y + 2.5f);
+    outline.AddLine(x + 3, y + 2.5f, x - 3, y + 2.5f);
+    outline.AddBezier(x - 3, y + 2.5f, x - 4.5f, y + 5, x - 7, y + 5, x - 6.5f, y + 2.5f);
+    outline.AddBezier(x - 6.5f, y + 2.5f, x - 6, y - 2, x - 5.5f, y - 4.5f, x - 3.5f, y - 4.5f);
+    outline.CloseFigure();
+    Pen pen(ink, 1.15f);
+    graphics.DrawPath(&pen, &outline);
+    graphics.DrawLine(&pen, x - 5, y - 1, x - 1.5f, y - 1);
+    graphics.DrawLine(&pen, x - 3.25f, y - 2.75f, x - 3.25f, y + 0.75f);
+    SolidBrush buttons(ink);
+    graphics.FillEllipse(&buttons, x + 1.5f, y - 0.75f, 1.5f, 1.5f);
+    graphics.FillEllipse(&buttons, x + 3.5f, y - 2.5f, 1.5f, 1.5f);
+}
+
 void wirelessGlyph(Graphics& graphics, const WirelessBattery& battery, float x, float y, Color ink) {
     switch (battery.kind) {
     case WirelessDeviceKind::Headphones: headphonesGlyph(graphics, x, y, ink); break;
     case WirelessDeviceKind::Mouse: mouseGlyph(graphics, x, y, ink); break;
+    case WirelessDeviceKind::Gamepad: gamepadGlyph(graphics, x, y, ink); break;
     case WirelessDeviceKind::Generic: batteryGlyph(graphics, x, y, battery.percent, ink); break;
     }
 }
@@ -874,10 +892,9 @@ float IslandView::settingsBodyHeight() const {
     case IslandSettingsDetail::Fonts: return 174;
     case IslandSettingsDetail::Language: return 78;
     case IslandSettingsDetail::AppDisplay: return 105;
+    case IslandSettingsDetail::Layout: return 247;
     case IslandSettingsDetail::Overview:
-        if (settingsPage_ == IslandSettingsPage::Appearance) return 242;
-        if (settingsPage_ == IslandSettingsPage::General) return 272;
-        return 185;
+        return settingsPage_ == IslandSettingsPage::Appearance ? 279.0f : 238.0f;
     default: return settingsHeight;
     }
 }
@@ -1162,10 +1179,10 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const int batteryCount = batteries_ ? static_cast<int>(batteries_->size()) : 0;
     const float mutedWidth = settings_.quietNotifications ? 25.0f : 0.0f;
     const float compactBase = compactWidth + mutedWidth;
-    const float sideMediaSpace = media_ && media_->playing ? sideMediaHeight : 0;
+    const float sideMediaSpace = media_ && media_->playing ? sideCompactPitch : 0;
     const float sideBase = sideCompactLength + sideMediaSpace;
     const float compactTargetWidth = side ? sideCompactWidth : std::min(maxPanelWidth, compactBase + batteryCount * batteryWidth);
-    const float compactTargetHeight = side ? std::min(maxPanelWidth, sideBase + batteryCount * sideStatusHeight) : compactHeight;
+    const float compactTargetHeight = side ? std::min(maxPanelWidth, sideBase + batteryCount * sideCompactPitch) : compactHeight;
     const float nextWidth = std::min(availableWidth, expanded_ ? preferredWidth + navigationWidth :
                                      growBanner ? notificationBannerWidth : compactTargetWidth);
     const float bodyWidth = nextWidth - navigationWidth;
@@ -1414,19 +1431,19 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             const float left = edge() == IslandEdge::Right ? width_ - railWidth : 0;
             const float center = left + railWidth / 2;
             const float available = std::max(0.0f, height_ - sideBase);
-            const bool overflow = !expanded_ && batteryCount * sideStatusHeight > available && available >= sideOverflowHeight;
-            const float overflowHeight = overflow ? sideOverflowHeight : 0;
-            const int shown = expanded_ ? 0 : std::min(batteryCount, static_cast<int>((available - overflowHeight) / sideStatusHeight));
-            const float railHeight = sideBase + shown * sideStatusHeight + overflowHeight;
+            const int availableRows = static_cast<int>(available / sideCompactPitch);
+            const bool overflow = !expanded_ && batteryCount > availableRows && availableRows > 0;
+            const int shown = expanded_ ? 0 : std::min(batteryCount, availableRows - (overflow ? 1 : 0));
+            const float railHeight = sideBase + (shown + (overflow ? 1 : 0)) * sideCompactPitch;
             const float firstY = std::max(0.0f, (height_ - railHeight) / 2) + sidePadding;
             const auto counterBox = [&](float y) { return Box{left, y + 20, railWidth, 18}; };
             if (sideMediaSpace > 0) {
-                musicGlyph(graphics, center, firstY + sideMediaSpace / 2, 0.63f, color.accent);
+                musicGlyph(graphics, center, firstY + sideIconOffset, 0.63f, color.accent);
             }
             const float bellY = firstY + sideMediaSpace;
-            const Box bell{left + 5, bellY, railWidth - 10, sideStatusHeight};
+            const Box bell{left + 5, bellY, railWidth - 10, sideCompactPitch};
             if (hover_.kind == IslandHit::NotificationTab && !expanded_) fill(graphics, bell, 12, color.hover);
-            compactBell(center, bellY + 12);
+            compactBell(center, bellY + sideIconOffset);
             if (settings_.quietNotifications) {
                 drawText(mutedCount_ > 99 ? L"99+" : std::to_wstring(mutedCount_), counterBox(bellY),
                          color.accent, 11, FontStyleBold, StringAlignmentCenter);
@@ -1435,32 +1452,33 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
 
             const float windowsY = bell.bottom();
             if (hover_.kind == IslandHit::Expand && !expanded_) {
-                fill(graphics, {left + 5, windowsY, railWidth - 10, sideStatusHeight}, 11, color.hover);
+                fill(graphics, {left + 5, windowsY, railWidth - 10, sideCompactPitch}, 11, color.hover);
             }
             const auto iconTransform = graphics.Save();
-            graphics.TranslateTransform(center - 8.5f * 0.78f, windowsY + 6);
-            graphics.ScaleTransform(0.78f, 0.78f);
+            constexpr float stackScale = 0.78f;
+            graphics.TranslateTransform(center - 8.5f * stackScale, windowsY + sideIconOffset - 7.5f * stackScale);
+            graphics.ScaleTransform(stackScale, stackScale);
             stackGlyph(graphics, 0, 0, color.secondary);
             graphics.Restore(iconTransform);
             drawText(std::to_wstring(windows.size()), counterBox(windowsY), color.ink, 11, FontStyleBold, StringAlignmentCenter);
 
-            float y = windowsY + sideStatusHeight;
+            float y = windowsY + sideCompactPitch;
             for (int i = 0; i < shown; ++i) {
                 const auto& battery = (*batteries_)[i];
                 const IslandHit action{IslandHit::Battery, i};
-                const Box cell{left + 5, y, railWidth - 10, sideStatusHeight};
+                const Box cell{left + 5, y, railWidth - 10, sideCompactPitch};
                 if (hover_ == action) fill(graphics, cell, 11, color.hover);
-                wirelessGlyph(graphics, battery, center, y + 12, color.batteryInk(batteryCharge(battery.percent)));
+                wirelessGlyph(graphics, battery, center, y + sideIconOffset, color.batteryInk(batteryCharge(battery.percent)));
                 drawText(batteryPercentage(battery), counterBox(y), color.ink, 11, FontStyleBold, StringAlignmentCenter);
                 hit(action, cell);
-                y += sideStatusHeight;
+                y += sideCompactPitch;
             }
             if (overflow) {
-                button({IslandHit::BatteryOverflow}, {left + 5, y, railWidth - 10, sideOverflowHeight},
+                button({IslandHit::BatteryOverflow}, {left + 5, y, railWidth - 10, 2 * sideIconOffset},
                        L"+" + std::to_wstring(batteryCount - shown), false);
-                y += sideOverflowHeight;
+                y += sideCompactPitch;
             }
-            edgeChevron(graphics, center, y + sideArrowHeight / 2, color.secondary, edge(), true, 1.55f);
+            edgeChevron(graphics, center, y + sideIconOffset, color.secondary, edge(), true, 1.55f);
             if (!expanded_) hit({IslandHit::Expand}, {left, firstY, railWidth, railHeight - 2 * sidePadding});
         } else if (!showNavigation) {
             // Pull the row slightly toward the attached side to clear the free corner's fillet.
@@ -2032,45 +2050,49 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                            override == CLR_INVALID);
                 }
                 preview(bodyTop + 272);
+            } else if (settingsDetail_ == IslandSettingsDetail::Layout) {
+                choicesHeader(strings.layout);
+                const Box moveRow{x, formTop, content.width, 58};
+                const IslandHit move{IslandHit::MoveIsland};
+                fill(graphics, moveRow, 13, movePreview_ || hover_ == move ? color.hover : color.tile);
+                SolidBrush dots(color.accent);
+                for (int row = 0; row < 3; ++row) {
+                    for (int column = 0; column < 2; ++column) {
+                        graphics.FillEllipse(&dots, x + 17 + 5.0f * column, formTop + 22 + 5.0f * row, 2.5f, 2.5f);
+                    }
+                }
+                drawText(strings.moveIsland, {x + 40, formTop + 7, content.width - 52, 22}, color.ink, 14, FontStyleBold);
+                drawText(strings.moveIslandHint, {x + 40, formTop + 30, content.width - 52, 20}, color.secondary, 12);
+                hit(move, moveRow);
+
+                const Box resizeRow{x, formTop + 68, content.width, 58};
+                const bool gripOnLeft = settings_.horizontalAnchor() > 0.5f;
+                const IslandHit resize{IslandHit::ResizeIsland, gripOnLeft ? -1 : 1};
+                const Box grip{gripOnLeft ? x + 8 : right - 46, resizeRow.y + 9, 38, 40};
+                fill(graphics, resizeRow, 13, color.tile);
+                fill(graphics, grip, 9, resizePreview_ || hover_ == resize ? color.hover : color.base);
+                const float gx = grip.x + grip.width / 2;
+                const float gy = grip.y + grip.height / 2;
+                Pen arrows(color.accent, 1.4f);
+                graphics.DrawLine(&arrows, gx - 9, gy, gx + 9, gy);
+                for (const float direction : {-1.0f, 1.0f}) {
+                    graphics.DrawLine(&arrows, gx + direction * 9, gy, gx + direction * 5, gy - 4);
+                    graphics.DrawLine(&arrows, gx + direction * 9, gy, gx + direction * 5, gy + 4);
+                }
+                const float labelX = gripOnLeft ? grip.right() + 10 : x + 13;
+                const float labelRight = gripOnLeft ? right - 13 : grip.x - 10;
+                drawText(strings.resizeIsland, {labelX, resizeRow.y + 7, labelRight - labelX - 56, 22},
+                         color.ink, 14, FontStyleBold);
+                drawText(std::to_wstring(resizePreview_.value_or(settings_.scalePercent)) + L"%",
+                         {labelRight - 50, resizeRow.y + 7, 50, 22}, color.accent, 12, FontStyleBold, StringAlignmentFar);
+                drawText(strings.resizeIslandHint, {labelX, resizeRow.y + 30, labelRight - labelX, 20}, color.secondary, 12);
+                hit(resize, grip);
+                drawText(strings.monitorDisplay, {x + 3, formTop + 135, content.width - 6, 22},
+                         color.ink, 13, FontStyleBold);
+                segments(IslandHit::MonitorMode, formTop + 159, strings.monitorModes, settings_.showAllMonitors ? 1 : 0);
             } else {
                 segments(IslandHit::SettingsPage, bodyTop, strings.settingsPages, static_cast<int>(settingsPage_));
-                if (settingsPage_ == IslandSettingsPage::Layout) {
-                    const Box moveRow{x, formTop, content.width, 58};
-                    const IslandHit move{IslandHit::MoveIsland};
-                    fill(graphics, moveRow, 13, movePreview_ || hover_ == move ? color.hover : color.tile);
-                    SolidBrush dots(color.accent);
-                    for (int row = 0; row < 3; ++row) {
-                        for (int column = 0; column < 2; ++column) {
-                            graphics.FillEllipse(&dots, x + 17 + 5.0f * column, formTop + 22 + 5.0f * row, 2.5f, 2.5f);
-                        }
-                    }
-                    drawText(strings.moveIsland, {x + 40, formTop + 7, content.width - 52, 22}, color.ink, 14, FontStyleBold);
-                    drawText(strings.moveIslandHint, {x + 40, formTop + 30, content.width - 52, 20}, color.secondary, 12);
-                    hit(move, moveRow);
-
-                    const Box resizeRow{x, formTop + 68, content.width, 58};
-                    const bool gripOnLeft = settings_.horizontalAnchor() > 0.5f;
-                    const IslandHit resize{IslandHit::ResizeIsland, gripOnLeft ? -1 : 1};
-                    const Box grip{gripOnLeft ? x + 8 : right - 46, resizeRow.y + 9, 38, 40};
-                    fill(graphics, resizeRow, 13, color.tile);
-                    fill(graphics, grip, 9, resizePreview_ || hover_ == resize ? color.hover : color.base);
-                    const float gx = grip.x + grip.width / 2;
-                    const float gy = grip.y + grip.height / 2;
-                    Pen arrows(color.accent, 1.4f);
-                    graphics.DrawLine(&arrows, gx - 9, gy, gx + 9, gy);
-                    for (const float direction : {-1.0f, 1.0f}) {
-                        graphics.DrawLine(&arrows, gx + direction * 9, gy, gx + direction * 5, gy - 4);
-                        graphics.DrawLine(&arrows, gx + direction * 9, gy, gx + direction * 5, gy + 4);
-                    }
-                    const float labelX = gripOnLeft ? grip.right() + 10 : x + 13;
-                    const float labelRight = gripOnLeft ? right - 13 : grip.x - 10;
-                    drawText(strings.resizeIsland, {labelX, resizeRow.y + 7, labelRight - labelX - 56, 22},
-                             color.ink, 14, FontStyleBold);
-                    drawText(std::to_wstring(resizePreview_.value_or(settings_.scalePercent)) + L"%",
-                             {labelRight - 50, resizeRow.y + 7, 50, 22}, color.accent, 12, FontStyleBold, StringAlignmentFar);
-                    drawText(strings.resizeIslandHint, {labelX, resizeRow.y + 30, labelRight - labelX, 20}, color.secondary, 12);
-                    hit(resize, grip);
-                } else if (settingsPage_ == IslandSettingsPage::Appearance) {
+                if (settingsPage_ == IslandSettingsPage::Appearance) {
                     const auto* preset = settings_.theme();
                     settingsLink(IslandSettingsDetail::Themes, formTop, strings.theme, preset ? preset->name : strings.customTheme);
 
@@ -2093,6 +2115,8 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                     colorButton(IslandSettingsDetail::TextColor, formTop + 73, strings.textColor, islandInk.ToCOLORREF(), textDescription);
                     range({IslandHit::Opacity}, formTop + 106, strings.opacity, settings_.opacity, minimumOpacity, 100);
                     settingsLink(IslandSettingsDetail::Fonts, formTop + 159, strings.font, islandFonts[settings_.fontIndex]);
+                    settingsLink(IslandSettingsDetail::Layout, formTop + 196, strings.layout,
+                                 strings.monitorModes[settings_.showAllMonitors ? 1 : 0]);
                 } else {
                     settingsLink(IslandSettingsDetail::AppDisplay, formTop, strings.appDisplay,
                                  strings.windowModeNames[static_cast<std::size_t>(settings_.windowMode)]);
@@ -2110,7 +2134,6 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                     toggle({IslandHit::AutoMinimize}, formTop + 83, strings.autoMinimize, settings_.autoMinimize);
                     toggle({IslandHit::ShowMixer}, formTop + 117, strings.showMixer, settings_.showMixer);
                     toggle({IslandHit::ShowCompact}, formTop + 151, strings.showCompact, settings_.showCompact);
-                    toggle({IslandHit::HideWindowsBanners}, formTop + 185, strings.hideWindowsBanners, settings_.hideWindowsBanners);
                 }
             }
             graphics.DrawLine(&rule, content.x, content.bottom(), content.right(), content.bottom());

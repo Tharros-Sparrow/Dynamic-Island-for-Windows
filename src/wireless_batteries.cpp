@@ -322,8 +322,13 @@ std::vector<WirelessBattery> readBatteries(std::stop_token stop) {
         }
     }
 
+    auto gamepads = readSonyGamepadBatteries(stop);
+    const auto hasSonyReading = [&](const Endpoint& endpoint) {
+        return endpoint.container != GUID{} && std::ranges::find(gamepads, endpoint.container, &SonyGamepadBattery::container) != gamepads.end();
+    };
     std::vector<WirelessBattery> result;
     for (auto& endpoint : usb) {
+        if (hasSonyReading(endpoint)) continue;
         const auto existing = std::ranges::find(endpoints, endpoint.container, &Endpoint::container);
         if (endpoint.container == GUID{} || existing == endpoints.end()) {
             result.push_back({std::move(endpoint.name), endpoint.percent, false, endpoint.kind, std::move(endpoint.address)});
@@ -333,6 +338,7 @@ std::vector<WirelessBattery> readBatteries(std::stop_token stop) {
     }
     for (auto& endpoint : endpoints) {
         if (stop.stop_requested()) break;
+        if (hasSonyReading(endpoint)) continue;
         if (endpoint.percent == unknownPercent) {
             const auto match = std::ranges::find_if(bluetoothNodes, [&](const Node& node) {
                 return (endpoint.container != GUID{} && node.container == endpoint.container) ||
@@ -347,6 +353,7 @@ std::vector<WirelessBattery> readBatteries(std::stop_token stop) {
             result.push_back({std::move(endpoint.name), endpoint.percent, false, endpoint.kind, std::move(endpoint.address)});
         }
     }
+    for (auto& gamepad : gamepads) result.push_back(std::move(gamepad.battery));
     appendVendorBatteries(result, stop);
     return result;
 }

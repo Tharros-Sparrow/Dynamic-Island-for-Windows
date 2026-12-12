@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -42,14 +43,29 @@ void CALLBACK onForeground(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD)
     PostMessageW(focusEventSink, updateMessage, 0, 0);
 }
 
-using DisplayInfo = std::unordered_map<HMONITOR, MONITORINFO>;
+struct Display {
+    MONITORINFO info;
+    std::wstring id;
+};
+
+using Displays = std::unordered_map<HMONITOR, Display>;
 
 BOOL CALLBACK readDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
-    auto& displays = *reinterpret_cast<DisplayInfo*>(data);
-    MONITORINFO info{};
+    auto& displays = *reinterpret_cast<Displays*>(data);
+    MONITORINFOEXW info{};
     info.cbSize = sizeof(info);
-    if (GetMonitorInfoW(monitor, &info)) {
-        displays.emplace(monitor, info);
+    if (GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO*>(&info))) {
+        std::wstring id = info.szDevice;
+        // The interface path follows the physical monitor when Windows renumbers DISPLAY names.
+        DISPLAY_DEVICEW device{};
+        device.cb = sizeof(device);
+        for (DWORD index = 0; EnumDisplayDevicesW(info.szDevice, index, &device, EDD_GET_DEVICE_INTERFACE_NAME); ++index) {
+            if ((device.StateFlags & DISPLAY_DEVICE_ACTIVE) && *device.DeviceID) {
+                id = device.DeviceID;
+                break;
+            }
+        }
+        displays.emplace(monitor, Display{{sizeof(MONITORINFO), info.rcMonitor, info.rcWork, info.dwFlags}, std::move(id)});
     }
     return TRUE;
 }
@@ -120,7 +136,7 @@ private:
     void syncDisplays();
     void refresh();
     void trackPointer();
-    IslandPanel* panelAt(POINT point) const;
+    IslandPanel* panelAt(POINT point, bool allowFallback = false) const;
     void openPanel(IslandPanel& panel, bool fromHover = false);
     void closePanel(bool restoreFocus);
     void togglePanel(IslandPanel& panel);
@@ -162,9 +178,11 @@ private:
     bool animate_{true};
     bool stopped_{};
     std::unordered_map<HMONITOR, Screen> screens_;
+    Displays displays_;
     IslandPanel* open_{};
     WindowManager windows_;
     IslandSettings settings_{IslandSettings::load()};
+    MonitorSettings monitorSettings_{MonitorSettings::load()};
     AudioMixer mixer_;
     MediaPlayer media_;
     WirelessBatteries batteries_;
@@ -230,25 +248,42 @@ bool App::start(HINSTANCE instance) {
 }
 
 void App::syncDisplays() {
-    DisplayInfo displays;
+    Displays displays;
     if (!EnumDisplayMonitors(nullptr, nullptr, readDisplay, reinterpret_cast<LPARAM>(&displays)) || displays.empty()) {
         return;
     }
 
-    for (const auto& [monitor, info] : displays) {
+    displays_ = std::move(displays);
+    HMONITOR single{};
+    if (!monitorSettings_.singleMonitor.empty()) {
+        auto selected = std::ranges::find_if(displays_, [&](const auto& entry) {
+            return entry.second.id == monitorSettings_.singleMonitor;
+        });
+        if (selected == displays_.end()) {
+            selected = std::ranges::find_if(displays_, [](const auto& entry) {
+                return (entry.second.info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            });
+        }
+        single = (selected == displays_.end() ? displays_.begin() : selected)->first;
+    }
+
+    for (const auto& [monitor, display] : displays_) {
+        if (single && single != monitor) continue;
         const auto screen = screens_.find(monitor);
         if (screen != screens_.end()) {
-            screen->second.panel->setMonitorInfo(monitor, info);
+            screen->second.panel->setMonitorInfo(monitor, display.info);
+            screen->second.panel->setSettings(monitorSettings_.forMonitor(settings_, display.id));
         } else {
             auto panel = std::make_unique<IslandPanel>();
-            if (panel->create(instance_, host_, monitor, info)) {
+            if (panel->create(instance_, host_, monitor, display.info)) {
+                panel->setSettings(monitorSettings_.forMonitor(settings_, display.id));
                 screens_.try_emplace(monitor, Screen{std::move(panel), {}});
             }
         }
     }
 
     for (auto screen = screens_.begin(); screen != screens_.end();) {
-        if (displays.contains(screen->first)) {
+        if (displays_.contains(screen->first) && (!single || screen->first == single || !screens_.contains(single))) {
             ++screen;
         } else {
             if (open_ == screen->second.panel.get()) {
@@ -272,7 +307,7 @@ void App::refresh() {
     finishNotificationReply();
     const auto now = GetTickCount64();
     if (saveSettingsAt_ && now >= saveSettingsAt_) {
-        saveSettingsAt_ = settings_.save() ? 0 : now + 1500;
+        saveSettingsAt_ = settings_.save() && monitorSettings_.save() ? 0 : now + 1500;
     }
     const HWND foreground = GetForegroundWindow();
     const HWND active = applicationWindow(foreground);
@@ -310,8 +345,9 @@ void App::refresh() {
     }
 
     WindowsByMonitor snapshot;
-    for (const auto& [monitor, screen] : screens_) {
-        snapshot.try_emplace(monitor, MonitorWindows{screen.visibleWindow, {}});
+    for (const auto& [monitor, display] : displays_) {
+        const auto screen = screens_.find(monitor);
+        snapshot.try_emplace(monitor, MonitorWindows{screen == screens_.end() ? WindowId{} : screen->second.visibleWindow, {}});
     }
     const bool collect = settings_.autoMinimize && !waitForFocusAfterRecovery_ &&
                          (!open_ || (open_->pinned() && applicationActive)) && !menuOpen_ &&
@@ -324,7 +360,7 @@ void App::refresh() {
     const auto notificationSnapshot = notifications_.snapshot();
     const auto batteryWarning = checkBatteryWarnings(batteryLevels);
     windowsBanners_.update(settings_.quietNotifications ||
-        (settings_.showNotifications && settings_.hideWindowsBanners && notificationSnapshot->status == NotificationStatus::Ready));
+        (settings_.showNotifications && notificationSnapshot->status == NotificationStatus::Ready));
     if (settings_.quietNotifications && notificationSnapshot_ != notificationSnapshot) {
         for (const auto& key : notificationSnapshot->keys) {
             if (key.created >= quietSince_) mutedNotifications_.insert(key);
@@ -344,10 +380,19 @@ void App::refresh() {
             displayedNotifications_ = std::move(combined);
         }
     }
-    for (auto& [monitor, display] : snapshot) {
-        auto& screen = screens_.at(monitor);
+    if (!monitorSettings_.singleMonitor.empty() && screens_.size() == 1) {
+        auto& minimized = snapshot.at(screens_.begin()->first).minimized;
+        for (auto& [monitor, display] : snapshot) {
+            if (!screens_.contains(monitor)) {
+                minimized.insert(minimized.end(), std::make_move_iterator(display.minimized.begin()),
+                                 std::make_move_iterator(display.minimized.end()));
+            }
+        }
+    }
+    for (auto& [monitor, screen] : screens_) {
+        auto& display = snapshot.at(monitor);
         screen.visibleWindow = display.visibleWindow;
-        screen.panel->update(std::move(display), animate_, settings_);
+        screen.panel->update(std::move(display), animate_, monitorSettings_.forMonitor(settings_, displays_.at(monitor).id));
         screen.panel->setMedia(track);
         screen.panel->setBatteries(batteryLevels);
         screen.panel->setNotifications(displayedNotifications_);
@@ -356,7 +401,7 @@ void App::refresh() {
     if (batteryWarning || notificationsChanged) {
         const auto* incoming = batteryWarning ? &*batteryWarning : newNotification(previous.get(), *notificationSnapshot);
         if (incoming && incoming->created > notificationBannerAfter_ && !settings_.quietNotifications && !open_ && !menuOpen_) {
-            if (auto* panel = panelAt(cursorPosition())) panel->announce(*incoming);
+            if (auto* panel = panelAt(cursorPosition(), true)) panel->announce(*incoming);
         }
     }
     refreshMixer();
@@ -516,9 +561,10 @@ void App::trackPointer() {
     }
 }
 
-IslandPanel* App::panelAt(POINT point) const {
+IslandPanel* App::panelAt(POINT point, bool allowFallback) const {
     const auto panel = screens_.find(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST));
-    return panel != screens_.end() ? panel->second.panel.get() : nullptr;
+    if (panel != screens_.end()) return panel->second.panel.get();
+    return allowFallback && screens_.size() == 1 ? screens_.begin()->second.panel.get() : nullptr;
 }
 
 void App::openPanel(IslandPanel& panel, bool fromHover) {
@@ -601,7 +647,7 @@ void App::changeSettings(const IslandSettings& settings) {
         settings_ = settings;
         saveSettingsAt_ = GetTickCount64() + 450;
         for (auto& [monitor, screen] : screens_) {
-            screen.panel->setSettings(settings_);
+            screen.panel->setSettings(monitorSettings_.forMonitor(settings_, displays_.at(monitor).id));
         }
         if (policyChanged) {
             if (!settings_.autoMinimize) {
@@ -737,14 +783,12 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         break;
     case IslandCommand::Opacity:
     case IslandCommand::Size:
-    case IslandCommand::Place:
     case IslandCommand::Font:
     case IslandCommand::Theme:
     case IslandCommand::WindowMode:
     case IslandCommand::AutoMinimize:
     case IslandCommand::ShowMixer:
     case IslandCommand::ShowCompact:
-    case IslandCommand::HideWindowsBanners:
     case IslandCommand::Language: {
         auto settings = settings_;
         switch (action) {
@@ -753,10 +797,6 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             break;
         case IslandCommand::Size:
             settings.scalePercent = std::clamp(index, minimumScale, maximumScale);
-            break;
-        case IslandCommand::Place:
-            settings.edgePosition = std::clamp(index / islandEdgeCount, 0, edgePositionSteps);
-            settings.edge = static_cast<IslandEdge>(index % islandEdgeCount);
             break;
         case IslandCommand::Font:
             settings.fontIndex = std::clamp(index, 0, static_cast<int>(islandFonts.size()) - 1);
@@ -776,9 +816,6 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
         case IslandCommand::ShowCompact:
             settings.showCompact = !settings.showCompact;
             break;
-        case IslandCommand::HideWindowsBanners:
-            settings.hideWindowsBanners = !settings.hideWindowsBanners;
-            break;
         case IslandCommand::Language:
             settings.language = index == 1 ? Language::English : Language::Russian;
             break;
@@ -786,6 +823,24 @@ void App::handleCommand(HWND source, IslandCommand action, int index) {
             break;
         }
         changeSettings(settings);
+        break;
+    }
+    case IslandCommand::Place: {
+        if (index < 0 || index / islandEdgeCount > edgePositionSteps) break;
+        const auto& id = displays_.at(from->first).id;
+        monitorSettings_.placements.insert_or_assign(id, IslandPlacement{
+            static_cast<IslandEdge>(index % islandEdgeCount), index / islandEdgeCount});
+        saveSettingsAt_ = GetTickCount64() + 450;
+        panel.setSettings(monitorSettings_.forMonitor(settings_, id));
+        break;
+    }
+    case IslandCommand::MonitorMode: {
+        const auto id = index == 0 ? displays_.at(from->first).id : std::wstring{};
+        if (monitorSettings_.singleMonitor != id) {
+            monitorSettings_.singleMonitor = id;
+            saveSettingsAt_ = GetTickCount64() + 450;
+            PostMessageW(host_, updateMessage, 1, 0);
+        }
         break;
     }
     case IslandCommand::Volume:
@@ -846,7 +901,7 @@ void App::showMenu(POINT point, IslandPanel& panel) {
     if (command == 3) {
         PostMessageW(host_, WM_CLOSE, 0, 0);
     } else if (command == 1 || command == 2) {
-        if (auto* target = panelAt(point)) {
+        if (auto* target = panelAt(point, true)) {
             openPanel(*target);
             target->showSettings(command == 2);
         }
@@ -859,6 +914,7 @@ void App::shutdown() {
     stopped_ = true;
     if (saveSettingsAt_) {
         settings_.save();
+        monitorSettings_.save();
     }
     focusEventSink = nullptr;
     if (focusHook_) {
@@ -926,7 +982,7 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         if (point.x == -1 && point.y == -1) {
             point = cursorPosition();
         }
-        if (auto* panel = panelAt(point)) {
+        if (auto* panel = panelAt(point, true)) {
             if (event == NIN_SELECT || event == NIN_KEYSELECT || (!trayVersion4_ && event == WM_LBUTTONUP)) {
                 togglePanel(*panel);
             } else if (event == WM_CONTEXTMENU || (!trayVersion4_ && event == WM_RBUTTONUP)) {
@@ -936,13 +992,13 @@ LRESULT App::handleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         return 0;
     }
     case openMessage:
-        if (auto* panel = panelAt(cursorPosition())) {
+        if (auto* panel = panelAt(cursorPosition(), true)) {
             openPanel(*panel);
         }
         return 0;
     case WM_HOTKEY:
         if (wParam == hotkeyId && !menuOpen_) {
-            if (auto* panel = panelAt(cursorPosition())) {
+            if (auto* panel = panelAt(cursorPosition(), true)) {
                 togglePanel(*panel);
             }
         }

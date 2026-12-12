@@ -719,7 +719,7 @@ void IslandPanel::releasePointer(POINT point) {
     case IslandHit::AutoMinimize: command(IslandCommand::AutoMinimize); break;
     case IslandHit::ShowMixer: command(IslandCommand::ShowMixer); break;
     case IslandHit::ShowCompact: command(IslandCommand::ShowCompact); break;
-    case IslandHit::HideWindowsBanners: command(IslandCommand::HideWindowsBanners); break;
+    case IslandHit::MonitorMode: command(IslandCommand::MonitorMode, hit.index); break;
     case IslandHit::Quit: command(IslandCommand::Quit); break;
     case IslandHit::SettingsPage:
         view_.setSettingsPage(static_cast<IslandSettingsPage>(hit.index));

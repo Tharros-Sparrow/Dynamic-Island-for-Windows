@@ -10,7 +10,7 @@ enum class IslandCommand : WORD {
     Opacity, Size, Place, Font, Theme, WindowMode, Language, Volume,
     MediaPrevious, MediaPlayPause, MediaNext, MediaSeek, MediaFavorite, EnableNotifications, DisableNotifications, NotificationSettings,
     ToggleQuietNotifications, ClearNotifications, DismissNotification, OpenNotificationApp, OpenNotificationBanner,
-    DismissNotificationBanner, HideWindowsBanners, SendNotificationReply
+    DismissNotificationBanner, SendNotificationReply, MonitorMode
 };
 
 class IslandPanel {

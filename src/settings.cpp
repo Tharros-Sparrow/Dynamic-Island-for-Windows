@@ -7,6 +7,8 @@
 namespace {
 
 constexpr wchar_t section[] = L"Island";
+constexpr wchar_t monitorsSection[] = L"Monitors";
+constexpr UINT maxSavedMonitors = 256;
 constexpr COLORREF previousDefaultColor = RGB(20, 29, 41);
 
 std::filesystem::path settingsPath() {
@@ -109,7 +111,6 @@ IslandSettings IslandSettings::load() {
         result.showMixer = GetPrivateProfileIntW(section, L"ShowMixer", 1, path.c_str()) != 0;
         result.showCompact = GetPrivateProfileIntW(section, L"ShowCompact", result.showCompact, path.c_str()) != 0;
         result.showNotifications = GetPrivateProfileIntW(section, L"ShowNotifications", 0, path.c_str()) != 0;
-        result.hideWindowsBanners = GetPrivateProfileIntW(section, L"HideWindowsBanners", 1, path.c_str()) != 0;
         result.quietNotifications = GetPrivateProfileIntW(section, L"QuietNotifications", 0, path.c_str()) != 0;
         result.language = GetPrivateProfileIntW(section, L"Language", 0, path.c_str()) == 1 ? Language::English : Language::Russian;
     }
@@ -148,8 +149,56 @@ bool IslandSettings::save() const {
     writeNumber(L"ShowMixer", showMixer);
     writeNumber(L"ShowCompact", showCompact);
     writeNumber(L"ShowNotifications", showNotifications);
-    writeNumber(L"HideWindowsBanners", hideWindowsBanners);
     writeNumber(L"QuietNotifications", quietNotifications);
     writeNumber(L"Language", language == Language::English);
     return saved;
+}
+
+IslandSettings MonitorSettings::forMonitor(const IslandSettings& defaults, std::wstring_view id) const {
+    auto result = defaults;
+    result.showAllMonitors = singleMonitor.empty();
+    if (const auto found = placements.find(id); found != placements.end()) {
+        result.edge = found->second.edge;
+        result.edgePosition = found->second.position;
+    }
+    return result;
+}
+
+MonitorSettings MonitorSettings::load() {
+    MonitorSettings result;
+    const auto path = settingsPath();
+    if (path.empty()) return result;
+    wchar_t id[256]{};
+    GetPrivateProfileStringW(monitorsSection, L"SingleMonitor", L"", id, std::size(id), path.c_str());
+    result.singleMonitor = id;
+    const UINT count = std::min(maxSavedMonitors, GetPrivateProfileIntW(monitorsSection, L"Count", 0, path.c_str()));
+    for (UINT index = 0; index < count; ++index) {
+        const auto name = L"Monitor." + std::to_wstring(index);
+        GetPrivateProfileStringW(name.c_str(), L"Id", L"", id, std::size(id), path.c_str());
+        const auto edge = GetPrivateProfileIntW(name.c_str(), L"Edge", -1, path.c_str());
+        const auto position = GetPrivateProfileIntW(name.c_str(), L"Position", -1, path.c_str());
+        if (*id && edge < islandEdgeCount && position <= edgePositionSteps) {
+            result.placements.emplace(id, IslandPlacement{static_cast<IslandEdge>(edge), static_cast<int>(position)});
+        }
+    }
+    return result;
+}
+
+bool MonitorSettings::save() const {
+    const auto path = settingsPath();
+    if (path.empty()) return false;
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error) return false;
+
+    UINT index = 0;
+    for (const auto& [id, placement] : placements) {
+        if (index == maxSavedMonitors) break;
+        const auto name = L"Monitor." + std::to_wstring(index++);
+        if (!WritePrivateProfileStringW(name.c_str(), L"Id", id.c_str(), path.c_str()) ||
+            !WritePrivateProfileStringW(name.c_str(), L"Edge", std::to_wstring(static_cast<int>(placement.edge)).c_str(), path.c_str()) ||
+            !WritePrivateProfileStringW(name.c_str(), L"Position", std::to_wstring(placement.position).c_str(), path.c_str())) return false;
+    }
+    return WritePrivateProfileStringW(monitorsSection, L"Count", std::to_wstring(index).c_str(), path.c_str()) &&
+           WritePrivateProfileStringW(monitorsSection, L"SingleMonitor", singleMonitor.c_str(), path.c_str());
 }

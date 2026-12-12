@@ -1,6 +1,8 @@
 #include "settings.h"
+#include "sony_battery_report.h"
 #include "windows_banners.h"
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,6 +16,24 @@ namespace {
 bool check(bool condition, const char* message) {
     if (!condition) std::cerr << message << '\n';
     return condition;
+}
+
+bool dualSenseBatteryTest() {
+    using sony_battery::dualSensePercent;
+    std::array<std::uint8_t, 64> usb{0x01};
+    std::array<std::uint8_t, 78> bluetooth{0x31};
+    usb[53] = 0x17;
+    bluetooth[54] = 0x09;
+    if (!check(dualSensePercent(usb, false) == 75 && dualSensePercent(bluetooth, true) == 95,
+               "DualSense battery bands must decode over USB and Bluetooth.")) return false;
+    bluetooth[54] = 0x20;
+    if (!check(dualSensePercent(bluetooth, true) == 100, "A fully charged DualSense must report 100 percent.")) return false;
+    bluetooth[54] = 0xaf;
+    if (!check(!dualSensePercent(bluetooth, true) && !dualSensePercent(usb, true) &&
+               !dualSensePercent(std::span(usb).first(10), false),
+               "Fault states and incomplete reports must not be interpreted as a battery level.")) return false;
+    bluetooth.front() = 0x01;
+    return check(!dualSensePercent(bluetooth, true), "Basic Bluetooth reports must not be used as battery reports.");
 }
 
 bool settingsTest() {
@@ -45,7 +65,28 @@ bool settingsTest() {
     if (!check(!settings.save(), "Settings save must report a blocked directory.")) return false;
     std::filesystem::remove(dataFolder);
     if (!check(settings.save(), "Settings retry must succeed.")) return false;
-    return check(IslandSettings::load() == settings, "Saved settings must round-trip.");
+    if (!check(IslandSettings::load() == settings, "Saved settings must round-trip.")) return false;
+    const auto legacy = MonitorSettings::load();
+    if (!check(legacy.forMonitor(settings, L"unknown") == settings,
+               "Legacy placement must be inherited and all monitors must remain enabled.")) return false;
+
+    MonitorSettings monitors;
+    monitors.singleMonitor = L"monitor-b";
+    monitors.placements.emplace(L"monitor-a", IslandPlacement{IslandEdge::Left, 0});
+    monitors.placements.emplace(L"monitor-b", IslandPlacement{IslandEdge::Bottom, 740});
+    if (!check(monitors.save(), "Per-monitor settings must save.")) return false;
+    const auto loaded = MonitorSettings::load();
+    const auto first = loaded.forMonitor(settings, L"monitor-a");
+    const auto second = loaded.forMonitor(settings, L"monitor-b");
+    const auto other = loaded.forMonitor(settings, L"monitor-c");
+    if (!check(loaded.singleMonitor == monitors.singleMonitor && loaded.placements == monitors.placements &&
+               !first.showAllMonitors && first.edge == IslandEdge::Left && first.edgePosition == 0 &&
+               second.edge == IslandEdge::Bottom && second.edgePosition == 740 &&
+               other.edge == settings.edge && other.edgePosition == settings.edgePosition,
+               "The selected monitor and independent placements must round-trip.")) return false;
+    monitors.singleMonitor.clear();
+    return check(monitors.save() && MonitorSettings::load().forMonitor(settings, L"monitor-a").showAllMonitors,
+                 "Showing all monitors must persist after leaving single-monitor mode.");
 }
 
 struct CloseKey {
@@ -117,6 +158,6 @@ bool bannersTest() {
 } // namespace
 
 int main() {
-    if (!settingsTest()) return 1;
+    if (!dualSenseBatteryTest() || !settingsTest()) return 1;
     return bannersTest() ? 0 : 1;
 }

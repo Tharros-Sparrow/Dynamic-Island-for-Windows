@@ -18,11 +18,14 @@ struct InterfaceText {
     const wchar_t* color;
     const wchar_t* textColor;
     const wchar_t* opacity;
-    std::array<const wchar_t*, 3> settingsPages;
+    std::array<const wchar_t*, 2> settingsPages;
+    const wchar_t* layout;
     const wchar_t* moveIsland;
     const wchar_t* moveIslandHint;
     const wchar_t* resizeIsland;
     const wchar_t* resizeIslandHint;
+    const wchar_t* monitorDisplay;
+    std::array<const wchar_t*, 2> monitorModes;
     const wchar_t* font;
     const wchar_t* fontSample;
     const wchar_t* back;
@@ -74,7 +77,6 @@ struct InterfaceText {
     const wchar_t* openNotificationApp;
     const wchar_t* openNotificationFailed;
     const wchar_t* wirelessDevice;
-    const wchar_t* hideWindowsBanners;
     const wchar_t* batteryLow;
     const wchar_t* batteryCritical;
     const wchar_t* chargeDevice;
@@ -105,9 +107,10 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Свёрнутые", L"Свёрнутых окон нет",
         L"Оставить окно открытым", L"Снять закрепление", L"Закрепить панель", L"Открепить панель",
         L"Цвет фона", L"Цвет текста", L"Непрозрачность фона",
-        {L"Размер и положение", L"Оформление", L"Общие"},
+        {L"Оформление", L"Общие"}, L"Размер и положение",
         L"Перетащить остров", L"Отпустите у любого края экрана.",
         L"Изменить размер", L"Потяните ручку влево или вправо.",
+        L"Показывать остров", {L"На этом мониторе", L"На всех мониторах"},
         L"Шрифт", L"Пример текста", L"Назад", L"Авто", L"Автоматический цвет",
         L"Тема", L"Свои цвета", L"Цвет темы",
         {L"Красный", L"Зелёный", L"Синий"}, L"Отображение приложений",
@@ -125,7 +128,7 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Разрешить доступ", L"Отключить", L"Параметры Windows", L"Приложение Windows",
         L"Не беспокоить", L"Заглушено", L"Двойной щелчок переключает режим «Не беспокоить».",
         L"Очистить список", L"Убрать из центра уведомлений Windows", L"Открыть приложение",
-        L"Windows не смогла открыть приложение.", L"Беспроводное устройство", L"Баннеры только в острове",
+        L"Windows не смогла открыть приложение.", L"Беспроводное устройство",
         L"Низкий заряд", L"Критически низкий заряд", L"Зарядите устройство", L"Закрыть уведомление",
         L"Добавить в любимые треки Spotify", L"Удалить из любимых треков Spotify",
         L"Поставить лайк в Яндекс Музыке", L"Убрать лайк в Яндекс Музыке",
@@ -143,9 +146,10 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Minimized", L"No minimized windows",
         L"Keep window open", L"Unpin window", L"Pin panel open", L"Unpin panel",
         L"Background color", L"Text color", L"Background opacity",
-        {L"Size and position", L"Appearance", L"General"},
+        {L"Appearance", L"General"}, L"Size and position",
         L"Move island", L"Drop near any screen edge.",
         L"Resize island", L"Drag the handle left or right.",
+        L"Show island", {L"On this monitor", L"On all monitors"},
         L"Font", L"Text preview", L"Back", L"Auto", L"Automatic color",
         L"Theme", L"Custom colors", L"Theme color",
         {L"Red", L"Green", L"Blue"}, L"App display",
@@ -162,7 +166,7 @@ inline const InterfaceText& interfaceText(Language language) {
         L"Allow access", L"Turn off", L"Windows Settings", L"Windows app",
         L"Do not disturb", L"Muted", L"Double-click to toggle Do not disturb.",
         L"Clear list", L"Dismiss from Windows Notification Center", L"Open app",
-        L"Windows could not open the app.", L"Wireless device", L"Show banners only in the island",
+        L"Windows could not open the app.", L"Wireless device",
         L"Low battery", L"Critical battery", L"Charge your device", L"Dismiss notification",
         L"Add to Spotify Liked Songs", L"Remove from Spotify Liked Songs",
         L"Like in Yandex Music", L"Remove like in Yandex Music",

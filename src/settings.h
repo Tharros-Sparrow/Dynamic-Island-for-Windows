@@ -3,6 +3,9 @@
 #include <windows.h>
 
 #include <array>
+#include <map>
+#include <string>
+#include <string_view>
 
 #include "localization.h"
 #include "themes.h"
@@ -32,8 +35,8 @@ struct IslandSettings {
     bool autoMinimize{};
     bool showMixer{true};
     bool showCompact{true};
+    bool showAllMonitors{true};
     bool showNotifications{};
-    bool hideWindowsBanners{true};
     bool quietNotifications{};
     Language language{Language::Russian};
     int themeIndex{};
@@ -52,5 +55,20 @@ struct IslandSettings {
     void setBackground(COLORREF value);
     void setForeground(COLORREF value);
     static IslandSettings load();
+    bool save() const;
+};
+
+struct IslandPlacement {
+    IslandEdge edge;
+    int position;
+    bool operator==(const IslandPlacement&) const = default;
+};
+
+struct MonitorSettings {
+    std::wstring singleMonitor;
+    std::map<std::wstring, IslandPlacement, std::less<>> placements;
+
+    IslandSettings forMonitor(const IslandSettings& defaults, std::wstring_view id) const;
+    static MonitorSettings load();
     bool save() const;
 };

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-enum class WirelessDeviceKind { Generic, Headphones, Mouse };
+enum class WirelessDeviceKind { Generic, Headphones, Mouse, Gamepad };
 enum class BatteryCharge { Normal, Low, Critical };
 
 constexpr BatteryCharge batteryCharge(int percent) {

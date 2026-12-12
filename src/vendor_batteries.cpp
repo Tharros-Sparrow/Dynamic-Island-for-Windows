@@ -1,9 +1,11 @@
 #include "vendor_batteries.h"
 #include "bloody_osd.h"
+#include "sony_battery_report.h"
 #include "windows_resources.h"
 
 #include <windows.h>
 #include <cfgmgr32.h>
+#include <objbase.h>
 #include <oleauto.h>
 #include <uiautomationclient.h>
 
@@ -19,11 +21,14 @@ extern "C" {
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace {
 
 constexpr std::wstring_view bloodyName = L"Bloody Mouse";
 constexpr std::wstring_view arctisName = L"SteelSeries Arctis 9";
+constexpr DEVPROPKEY instanceIdKey{{0x78c34fc8, 0x104a, 0x4aca, {0x9e, 0xa4, 0x52, 0x4d, 0x52, 0x99, 0x6e, 0x57}}, 256};
+constexpr DEVPROPKEY containerKey{{0x8c7ed206, 0x3f8a, 0x4827, {0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c}}, 2};
 constexpr GUID automationClass{0xe22ad333, 0xb25f, 0x460c, {0x83, 0xd0, 0x05, 0x81, 0x10, 0x73, 0x95, 0xc9}};
 constexpr GUID automationInterface{0x34723aff, 0x0c9d, 0x49d0, {0x98, 0x96, 0x7a, 0xb5, 0x2d, 0xf8, 0xcd, 0x8a}};
 
@@ -204,6 +209,86 @@ DWORD waitForHid(HANDLE device, OVERLAPPED& operation, BOOL finished, DWORD coun
     return 0;
 }
 
+std::wstring presentHidPaths() {
+    GUID hid{};
+    HidD_GetHidGuid(&hid);
+    ULONG size{};
+    constexpr ULONG present = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
+    if (CM_Get_Device_Interface_List_SizeW(&size, &hid, nullptr, present) != CR_SUCCESS || size < 2) return {};
+    std::wstring paths(size, L'\0');
+    if (CM_Get_Device_Interface_ListW(&hid, nullptr, paths.data(), size, present) != CR_SUCCESS) return {};
+    return paths;
+}
+
+GUID hidContainer(const wchar_t* path) {
+    wchar_t instance[MAX_DEVICE_ID_LEN]{};
+    DEVPROPTYPE type{};
+    ULONG size = sizeof(instance);
+    if (CM_Get_Device_Interface_PropertyW(path, &instanceIdKey, &type, reinterpret_cast<BYTE*>(instance), &size, 0) != CR_SUCCESS ||
+        type != DEVPROP_TYPE_STRING) return {};
+    DEVINST node{};
+    if (CM_Locate_DevNodeW(&node, instance, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return {};
+    GUID container{};
+    size = sizeof(container);
+    if (CM_Get_DevNode_PropertyW(node, &containerKey, &type, reinterpret_cast<BYTE*>(&container), &size, 0) != CR_SUCCESS ||
+        type != DEVPROP_TYPE_GUID) return {};
+    return container;
+}
+
+std::optional<int> readDualSensePercent(HANDLE device, const HIDP_CAPS& caps, bool bluetooth, std::stop_token stop) {
+    if (caps.InputReportByteLength != (bluetooth ? 78 : 64) || stop.stop_requested()) return {};
+    const WinHandle event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!event) return {};
+    bool fullBluetoothReport = false;
+    const auto read = [&]() {
+        std::array<BYTE, 78> report{};
+        ResetEvent(event.get());
+        OVERLAPPED operation{};
+        operation.hEvent = event.get();
+        DWORD count{};
+        const BOOL received = ReadFile(device, report.data(), caps.InputReportByteLength, &count, &operation);
+        const DWORD length = waitForHid(device, operation, received, count, 150);
+        fullBluetoothReport = bluetooth && length == report.size() && report.front() == 0x31;
+        return sony_battery::dualSensePercent(std::span(report).first(length), bluetooth);
+    };
+
+    if (const auto percent = read(); percent || !bluetooth || fullBluetoothReport || stop.stop_requested()) return percent;
+    if (!caps.FeatureReportByteLength || caps.FeatureReportByteLength > 1024) return {};
+    // Reading the firmware feature also enables full Bluetooth reports on a DualSense in basic mode.
+    std::vector<BYTE> firmware(caps.FeatureReportByteLength);
+    firmware.front() = 0x20;
+    if (!HidD_GetFeature(device, firmware.data(), caps.FeatureReportByteLength)) return {};
+    for (int attempt = 0; attempt < 4 && !stop.stop_requested(); ++attempt) {
+        if (const auto percent = read(); percent || fullBluetoothReport) return percent;
+    }
+    return {};
+}
+
+std::optional<SonyGamepadBattery> readSonyGamepad(const wchar_t* path, bool bluetooth, std::stop_token stop) {
+    const HANDLE raw = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) return {};
+    const WinHandle device(raw);
+    HIDD_ATTRIBUTES attributes{};
+    attributes.Size = sizeof(attributes);
+    if (!HidD_GetAttributes(raw, &attributes) || attributes.VendorID != 0x054c ||
+        (attributes.ProductID != 0x0ce6 && attributes.ProductID != 0x0df2)) return {};
+    PHIDP_PREPARSED_DATA descriptor{};
+    if (!HidD_GetPreparsedData(raw, &descriptor)) return {};
+    HIDP_CAPS caps{};
+    const auto status = HidP_GetCaps(descriptor, &caps);
+    HidD_FreePreparsedData(descriptor);
+    if (status != HIDP_STATUS_SUCCESS || caps.UsagePage != 1 || caps.Usage != 5) return {};
+    const auto percent = readDualSensePercent(raw, caps, bluetooth, stop);
+    if (!percent) return {};
+    const auto container = hidContainer(path);
+    wchar_t containerId[39]{};
+    if (container != GUID{}) StringFromGUID2(container, containerId, static_cast<int>(std::size(containerId)));
+    const auto* name = attributes.ProductID == 0x0df2 ? L"Sony DualSense Edge" : L"Sony DualSense";
+    return SonyGamepadBattery{container, {name, *percent, *percent < 100, WirelessDeviceKind::Gamepad,
+                                           *containerId ? containerId : path}};
+}
+
 std::optional<int> arctisPercent(std::span<const BYTE> report) {
     // Windows includes an empty report ID for this collection.
     if (report.size() == 65 && report.front() == 0) report = report.subspan(1);
@@ -260,13 +345,7 @@ std::optional<int> readArctisReceiver(const wchar_t* path, std::stop_token stop)
 }
 
 std::optional<int> arctisReceiverBattery(std::stop_token stop) {
-    GUID hid{};
-    HidD_GetHidGuid(&hid);
-    ULONG size{};
-    constexpr ULONG present = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
-    if (CM_Get_Device_Interface_List_SizeW(&size, &hid, nullptr, present) != CR_SUCCESS || size < 2) return {};
-    std::wstring paths(size, L'\0');
-    if (CM_Get_Device_Interface_ListW(&hid, nullptr, paths.data(), size, present) != CR_SUCCESS) return {};
+    const auto paths = presentHidPaths();
     for (const wchar_t* path = paths.c_str(); *path && !stop.stop_requested(); path += std::wcslen(path) + 1) {
         if (lowercase(path).find(L"vid_1038&pid_12c2") == std::wstring::npos) continue;
         if (const auto percent = readArctisReceiver(path, stop)) return percent;
@@ -275,6 +354,22 @@ std::optional<int> arctisReceiverBattery(std::stop_token stop) {
 }
 
 } // namespace
+
+std::vector<SonyGamepadBattery> readSonyGamepadBatteries(std::stop_token stop) {
+    std::vector<SonyGamepadBattery> result;
+    const auto paths = presentHidPaths();
+    for (const wchar_t* path = paths.c_str(); *path && !stop.stop_requested(); path += std::wcslen(path) + 1) {
+        const auto id = lowercase(path);
+        const bool bluetooth = id.find(L"vid&0002054c_pid&0ce6") != id.npos || id.find(L"vid&0002054c_pid&0df2") != id.npos;
+        if (!bluetooth && id.find(L"vid_054c&pid_0ce6") == id.npos && id.find(L"vid_054c&pid_0df2") == id.npos) continue;
+        if (auto battery = readSonyGamepad(path, bluetooth, stop)) {
+            if (std::ranges::none_of(result, [&](const auto& entry) { return entry.battery.id == battery->battery.id; })) {
+                result.push_back(std::move(*battery));
+            }
+        }
+    }
+    return result;
+}
 
 void appendVendorBatteries(std::vector<WirelessBattery>& batteries, std::stop_token stop) {
     if (stop.stop_requested()) return;
