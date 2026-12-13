@@ -41,6 +41,7 @@ constexpr float sideCompactWidth = 56;
 constexpr float sidePadding = 24;
 constexpr float sideCompactPitch = 41;
 constexpr float sideIconOffset = 12;
+constexpr float sideBellHeight = 30;
 constexpr float sideArrowHeight = 2 * sideIconOffset;
 constexpr float cornerSnapDistance = 32;
 constexpr float sideNavigationWidth = 44;
@@ -49,7 +50,7 @@ constexpr float sideNavigationPitch = 36;
 constexpr float sideWindowIconWidth = 112;
 constexpr float sideWindowIconRowHeight = 52;
 constexpr float sideWindowNamedWidth = 248;
-constexpr float sideCompactLength = 2 * sidePadding + 2 * sideCompactPitch + sideArrowHeight;
+constexpr float sideCompactLength = 2 * sidePadding + sideBellHeight + sideCompactPitch + sideArrowHeight;
 constexpr float settingsHeight = 321;
 constexpr float emptyHeight = 67;
 constexpr std::array languageNames{L"Русский", L"English"};
@@ -1177,10 +1178,11 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
     const float availableWidth = workWidth / targetScale - 8;
     const float availableHeight = workHeight / targetScale - 8;
     const int batteryCount = batteries_ ? static_cast<int>(batteries_->size()) : 0;
-    const float mutedWidth = settings_.quietNotifications ? 25.0f : 0.0f;
+    const float mutedWidth = settings_.quietNotifications ? 22.0f : 0.0f;
     const float compactBase = compactWidth + mutedWidth;
     const float sideMediaSpace = media_ && media_->playing ? sideCompactPitch : 0;
-    const float sideBase = sideCompactLength + sideMediaSpace;
+    const float bellHeight = settings_.quietNotifications ? sideCompactPitch : sideBellHeight;
+    const float sideBase = sideCompactLength + (bellHeight - sideBellHeight) + sideMediaSpace;
     const float compactTargetWidth = side ? sideCompactWidth : std::min(maxPanelWidth, compactBase + batteryCount * batteryWidth);
     const float compactTargetHeight = side ? std::min(maxPanelWidth, sideBase + batteryCount * sideCompactPitch) : compactHeight;
     const float nextWidth = std::min(availableWidth, expanded_ ? preferredWidth + navigationWidth :
@@ -1441,7 +1443,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
                 musicGlyph(graphics, center, firstY + sideIconOffset, 0.63f, color.accent);
             }
             const float bellY = firstY + sideMediaSpace;
-            const Box bell{left + 5, bellY, railWidth - 10, sideCompactPitch};
+            const Box bell{left + 5, bellY, railWidth - 10, bellHeight};
             if (hover_.kind == IslandHit::NotificationTab && !expanded_) fill(graphics, bell, 12, color.hover);
             compactBell(center, bellY + sideIconOffset);
             if (settings_.quietNotifications) {
@@ -1489,11 +1491,11 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             const float iconY = top + hitHeight / 2;
             const float rowY = iconY - 13;
             const float badgeWidth = expanded_ ? 0.0f : mutedWidth;
-            const float bellWidth = 26;
+            const float bellWidth = 21;
             const float notificationWidth = bellWidth + badgeWidth;
             const bool playing = media_ && media_->playing;
             const float mediaWidth = playing ? 22.0f : 0.0f;
-            const float windowsWidth = 45;
+            const float windowsWidth = 41;
             const float arrowWidth = 22;
             const float availableBatteries = std::max(0.0f, width_ - compactBase);
             const bool showOverflow = !expanded_ && batteryCount * batteryWidth > availableBatteries &&
@@ -1503,22 +1505,22 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             const float batterySpan = shown * batteryWidth + (showOverflow ? batteryOverflowWidth : 0.0f);
             const float rowWidth = notificationWidth + mediaWidth + windowsWidth + batterySpan + arrowWidth;
             const float start = center - rowWidth / 2;
-            const float mediaX = start + notificationWidth;
-            const Box badge{mediaX + mediaWidth, rowY, windowsWidth, 26};
+            const float bellX = start + mediaWidth;
+            const Box badge{bellX + notificationWidth, rowY, windowsWidth, 26};
             if (hover_.kind == IslandHit::Expand) {
                 fill(graphics, badge, 13, color.hover);
             }
             const auto iconTransform = graphics.Save();
-            graphics.TranslateTransform(badge.x + 5, iconY - 6);
+            graphics.TranslateTransform(badge.x + 3, iconY - 6);
             graphics.ScaleTransform(0.78f, 0.78f);
             stackGlyph(graphics, 0, 0, color.secondary);
             graphics.Restore(iconTransform);
-            drawText(std::to_wstring(windows.size()), {badge.x + 20, rowY, windowsWidth - 20, 26}, color.ink, 13,
+            drawText(std::to_wstring(windows.size()), {badge.x + 16, rowY, windowsWidth - 16, 26}, color.ink, 13,
                      FontStyleBold, StringAlignmentCenter);
             const float batteryX = badge.right();
             edgeChevron(graphics, batteryX + batterySpan + arrowWidth / 2, iconY, color.secondary, edge(), true, 1.55f);
             if (playing) {
-                musicGlyph(graphics, mediaX + mediaWidth / 2, iconY, 0.63f, color.accent);
+                musicGlyph(graphics, start + mediaWidth / 2, iconY, 0.63f, color.accent);
             }
             for (int i = 0; i < shown; ++i) {
                 const auto& battery = (*batteries_)[i];
@@ -1538,7 +1540,7 @@ bool IslandView::draw(HWND window, const RECT& workArea, float dpiScale, bool an
             }
             if (!expanded_) {
                 const IslandHit action{IslandHit::NotificationTab};
-                const Box bell{start, rowY, notificationWidth, 26};
+                const Box bell{bellX, rowY, notificationWidth, 26};
                 if (hover_ == action) fill(graphics, bell, 13, color.hover);
                 compactBell(bell.x + bellWidth / 2, iconY);
                 if (settings_.quietNotifications) {
